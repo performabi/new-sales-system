@@ -1,100 +1,44 @@
-export interface ScaleConfig {
-  enabled: boolean;
-  protocol: 'ascii' | 'bare' | 'custom';
-  customRegex?: string;
-  baud: number;
+export type DeviceKind = 'scale' | 'printer' | 'drawer' | 'scanner';
+
+/** How a scale talks. Lives in the device catalogue, so new models need no code. */
+export interface ScaleProfile {
+  protocol: 'digi' | 'ascii' | 'bare' | 'custom';
+  /** custom only: first capture group is the weight */
+  regex?: string;
+  /** custom and bare only */
+  unit?: 'kg' | 'g' | 'lb';
+  baud?: number;
+  dataBits?: 7 | 8;
+  stopBits?: 1 | 2;
+  parity?: 'none' | 'even' | 'odd';
+  /** none = scale streams; auto = ask only if it stays quiet; or hex bytes to send, e.g. "57 0D" */
+  poll?: string;
 }
 
-export interface PrinterConfig {
-  enabled: boolean;
-  transport: 'usb' | 'serial';
-  vendorId?: number;
-  productId?: number;
-  model: string;
-  baud?: number;
-}
+export interface PrinterProfile { language?: 'escpos'; columns?: number; baud?: number }
+export interface DrawerProfile { pin?: 0 | 1 }
 
-export interface DrawerConfig {
-  enabled: boolean;
-  mode: 'chained' | 'standalone';
-  port?: string;
-  baud?: number;
-}
+export interface DeviceSlot<T> { enabled: boolean; profile_id: string; name: string; config: T }
 
 export interface DeviceConfig {
-  scale: ScaleConfig;
-  printer: PrinterConfig;
-  drawer: DrawerConfig;
+  scale: DeviceSlot<ScaleProfile>;
+  printer: DeviceSlot<PrinterProfile>;
+  drawer: DeviceSlot<DrawerProfile>;
+  scanner: DeviceSlot<Record<string, never>>;
 }
 
-export const DEFAULT_DEVICE_CONFIG: DeviceConfig = {
-  scale: { enabled: false, protocol: 'ascii', baud: 9600 },
-  printer: { enabled: false, transport: 'usb', model: '' },
-  drawer: { enabled: false, mode: 'chained' },
-};
+export interface DeviceProfile { profile_id: string; kind: DeviceKind; name: string; config: Record<string, unknown>; is_active: boolean }
 
-export function normalizeDeviceConfig(raw: Partial<DeviceConfig> | null | undefined): DeviceConfig {
-  const r = raw ?? {};
-  return {
-    scale: { ...DEFAULT_DEVICE_CONFIG.scale, ...(r.scale ?? {}) },
-    printer: { ...DEFAULT_DEVICE_CONFIG.printer, ...(r.printer ?? {}) },
-    drawer: { ...DEFAULT_DEVICE_CONFIG.drawer, ...(r.drawer ?? {}) },
-  };
-}
+export type LinkState = 'off' | 'connecting' | 'connected' | 'error';
+export interface Weight { kg: number; stable: boolean }
 
-export interface WeightReading {
-  weight: number;
-  unit: 'kg' | 'g';
-  stable: boolean;
-}
-
-export interface ScaleEventHandlers {
-  onWeight: (reading: WeightReading) => void;
-  onError: (error: string) => void;
-  onConnect: () => void;
-  onDisconnect: () => void;
-}
-
-export interface IScale {
-  connect(): Promise<boolean>;
-  disconnect(): void;
-  isConnected(): boolean;
-  subscribe(handlers: ScaleEventHandlers): void;
-  unsubscribe(): void;
-  readWeight(): Promise<number | null>;
-}
-
-export interface IBarcodeScanner {
-  onBarcode(handler: (barcode: string) => void): void;
-  start(): void;
-  stop(): void;
-}
-
-export interface ICashDrawer {
-  open(): Promise<boolean>;
-  isOpen(): boolean;
+export interface DeviceState {
+  scale: { link: LinkState; message?: string; weight: Weight | null };
+  printer: { link: LinkState; message?: string };
 }
 
 export interface ReceiptLine {
-  type: 'header' | 'item' | 'discount' | 'total' | 'payment' | 'footer' | 'barcode';
-  text: string;
+  type: 'title' | 'text' | 'center' | 'bold' | 'rule';
+  text?: string;
   value?: string;
-}
-
-export interface IReceiptPrinter {
-  print(lines: ReceiptLine[]): Promise<boolean>;
-  getStatus(): 'ready' | 'busy' | 'error' | 'offline';
-}
-
-export interface PaymentResult {
-  success: boolean;
-  transactionId?: string;
-  authCode?: string;
-  message: string;
-}
-
-export interface ICardTerminal {
-  processPayment(amount: number): Promise<PaymentResult>;
-  cancel(): void;
-  getStatus(): 'idle' | 'processing' | 'ready' | 'error';
 }

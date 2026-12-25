@@ -63,7 +63,7 @@ const SECTIONS: Section[] = [
       },
       {
         q: 'Which payment methods can I take?',
-        a: 'Cash, Card, Contactless and Bank Transfer. For cash you enter the amount tendered and the till shows the change due. The receipt prints cash given and change. Card/contactless currently confirm instantly — Dojo terminal integration is planned.',
+        a: 'Cash, Card, Contactless and Bank Transfer. For cash you enter the amount tendered and the till shows the change due. The receipt prints cash given and change. For card and contactless, take the payment on the card machine first, then confirm it on the till. The two are not linked.',
       },
       {
         q: 'Why was my sale rejected?',
@@ -71,11 +71,11 @@ const SECTIONS: Section[] = [
       },
       {
         q: 'How do I print a receipt?',
-        a: 'After a sale completes, the receipt window opens. "Print Receipt" sends the receipt to the configured ESC/POS printer when one is connected; otherwise it falls back to the browser\'s 80 mm print window. If a printer is offline the browser fallback is used automatically.',
+        a: 'After a sale completes, the receipt window opens. "Print Receipt" sends the receipt to the configured ESC/POS printer when one is connected; in a browser without a connected printer, the normal print window opens.',
       },
       {
         q: 'How do I void a sale?',
-        a: 'Open Transactions on the terminal, find the sale for the selected day and choose Void. Confirm the action — the system restores the inventory and reverses any loyalty cashback before marking the transaction void.',
+        a: 'Open Transactions on the terminal, find the sale and choose Void. Staff need a manager to type their PIN. Stock and loyalty cashback go back to how they were. Voiding needs the internet.',
       },
     ],
   },
@@ -163,19 +163,19 @@ const SECTIONS: Section[] = [
     articles: [
       {
         q: 'How do I configure the scale?',
-        a: 'Head Office → Setup → Devices, pick the store, and enable the Scale. Choose the protocol that matches your scale\'s output (continuous ASCII such as ST,GS,+ 0.000kg, a bare float, or a custom regex) and the baud rate (default 9600). Use the Scale Debug panel to see the raw stream and confirm the parsed weight.',
+        a: 'Head Office → Setup → Devices: pick the store, tick Weighing scale and choose the model. On the till, open Devices and press Find My Scale. You should see the live weight.',
       },
       {
         q: 'How do I set up the receipt printer?',
-        a: 'In Setup → Devices enable the Receipt Printer and choose the transport: Web USB (most ESC/POS printers) or Web Serial (RS-232). Optionally enter the model and the USB vendor/product IDs so the browser can auto-filter the device chooser. Network (TCP 9100) printers need a companion bridge and are not yet supported.',
+        a: 'Head Office → Setup → Devices: tick Receipt printer and choose the model. On the till, open Devices, choose how it is connected (USB, serial or network) and press Print Test.',
       },
       {
         q: 'How does the cash drawer open?',
-        a: 'The drawer kicks automatically after a successful cash sale. Configure it in Setup → Devices as "chained" (the kick is sent through the receipt printer) or "standalone" (its own serial port). When no real device is configured the system falls back to simulators so the till keeps working.',
+        a: 'It opens by itself after a cash sale. Plug it into the receipt printer and tick Cash drawer in Head Office → Setup → Devices.',
       },
       {
         q: 'What happens if no hardware is connected?',
-        a: 'If a device is not enabled, not connected, or the browser lacks Web Serial/USB support, the till automatically uses simulator drivers — the scale returns test weights, and printing falls back to the browser window. This keeps the terminal usable during setup and testing.',
+        a: 'You can always keep selling: type the weight if the scale is not working, and reprint a receipt later from Transactions. The till never makes up a weight.',
       },
     ],
   },

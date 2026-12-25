@@ -46,6 +46,9 @@ import PosChecklists from '../pages/pos/Checklists';
 import PosGoodsIn from '../pages/pos/GoodsIn';
 import PosTill from '../pages/pos/Till';
 import PosTransactions from '../pages/pos/Transactions';
+import PosDevices from '../pages/pos/Devices';
+import AdminDeviceCatalogue from '../pages/admin/DeviceCatalogue';
+import { desktop } from '../devices/desktop';
 import LoyaltyRegister from '../pages/loyalty/Register';
 import Faq from '../pages/help/Faq';
 import Terms from '../pages/help/Terms';
@@ -137,8 +140,6 @@ function TenantPortal() {
   const { profile } = useAuthStore();
   const [tenantSlug, setTenantSlug] = useState<string | null>(null);
 
-  if (profile?.role === 'user') return <Navigate to="/pos/dashboard" replace />;
-
   useEffect(() => {
     let cancelled = false;
     fetchTenantSlug().then((s) => {
@@ -148,6 +149,8 @@ function TenantPortal() {
       cancelled = true;
     };
   }, []);
+
+  if (profile?.role === 'user') return <Navigate to="/pos/dashboard" replace />;
 
   if (tenantSlug && tenantSlug !== slug) {
     const rest = location.pathname.replace(new RegExp(`^/app/${slug}`), '');
@@ -201,7 +204,7 @@ export default function AppRouter() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<Landing />} />
+        <Route path="/" element={desktop ? <Navigate to="/pos/access" replace /> : <Landing />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/terms" element={<Terms />} />
         <Route
@@ -243,6 +246,7 @@ export default function AppRouter() {
           />
           <Route path="super-users" element={<AdminSuperUsers />} />
           <Route path="plans" element={<AdminPlans />} />
+          <Route path="devices" element={<AdminDeviceCatalogue />} />
           <Route path="settings" element={<AdminSettings />} />
           <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
         </Route>
@@ -303,6 +307,7 @@ export default function AppRouter() {
           <Route path="clock" element={<PosClock />} />
           <Route path="checklists" element={<PosChecklists />} />
           <Route path="goods-in" element={<PosGoodsIn />} />
+          <Route path="devices" element={<PosDevices />} />
           <Route path="*" element={<Navigate to="dashboard" replace />} />
         </Route>
 
@@ -317,6 +322,7 @@ export default function AppRouter() {
           <Route path="clock" element={<PosClock />} />
           <Route path="checklists" element={<PosChecklists />} />
           <Route path="goods-in" element={<PosGoodsIn />} />
+          <Route path="devices" element={<PosDevices />} />
           <Route path="*" element={<Navigate to="dashboard" replace />} />
         </Route>
 

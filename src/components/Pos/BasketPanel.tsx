@@ -1,4 +1,5 @@
 import { useAppStore } from '../../store/appStore';
+import { basketTotals, qtyPriceTotal } from '../../lib/math';
 import { getCurrencySymbol } from '../../lib/formatCurrency';
 import PinPrompt from './PinPrompt';
 
@@ -24,9 +25,7 @@ export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPi
 
   const activeTab = basketTabs.find((t) => t.tabId === activeTabId);
 
-  const subtotal = activeTab?.items.reduce((sum: number, i: any) => sum + i.unit_price * i.quantity, 0) ?? 0;
-  const discount = activeTab?.discount ?? 0;
-  const total = Math.max(0, subtotal - discount);
+  const { subtotal, discount, total } = basketTotals(activeTab ?? { items: [] });
 
   return (
     <div style={{
@@ -47,7 +46,8 @@ export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPi
             <button
               className="btn btn-ghost"
               style={{ padding: '2px 6px', fontSize: '0.7rem', color: 'var(--error)', opacity: 0.6 }}
-              onClick={() => closeBasket(tab.tabId)}
+              aria-label={`Close ${tab.staffName}'s basket`}
+              onClick={() => { if (!tab.items.length || window.confirm(`Clear ${tab.staffName}'s basket?`)) closeBasket(tab.tabId); }}
             >
               ✕
             </button>
@@ -102,7 +102,7 @@ export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPi
               </button>
             </div>
             <div style={{ fontFamily: 'monospace', fontWeight: 700, minWidth: '60px', textAlign: 'right' }}>
-              {currencySymbol}{(item.unit_price * item.quantity).toFixed(2)}
+              {currencySymbol}{qtyPriceTotal(item.quantity, item.unit_price).toFixed(2)}
             </div>
             <button
               className="btn btn-ghost"
@@ -147,9 +147,9 @@ export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPi
                 type="number"
                 step="0.01"
                 min="0"
-                max={activeTab.loyaltyCashback}
+                max={Math.min(subtotal, activeTab.loyaltyCashback)}
                 value={discount}
-                onChange={(e) => setBasketDiscount(activeTab.tabId, Math.min(activeTab.loyaltyCashback, Math.max(0, Number(e.target.value) || 0)))}
+                onChange={(e) => setBasketDiscount(activeTab.tabId, Math.min(activeTab.loyaltyCashback, subtotal, Math.max(0, Number(e.target.value) || 0)))}
                 style={{ width: '80px', padding: '4px 8px', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: '#fff', fontFamily: 'monospace' }}
               />
               <span>max {currencySymbol}{activeTab.loyaltyCashback.toFixed(2)}</span>

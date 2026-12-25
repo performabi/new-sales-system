@@ -1,111 +1,96 @@
-import type { IScale, IBarcodeScanner, ICashDrawer, IReceiptPrinter, ICardTerminal, DeviceConfig } from './interfaces';
-import { ScaleSimulator } from './ScaleSimulator';
-import { BarcodeScannerSimulator } from './BarcodeScannerSimulator';
-import { CashDrawerSimulator } from './CashDrawerSimulator';
-import { ReceiptPrinterSimulator } from './ReceiptPrinterSimulator';
-import { CardTerminalSimulator } from './CardTerminalSimulator';
-import { ScaleSerialDriver } from './ScaleSerialDriver';
-import { ReceiptPrinterDriver } from './ReceiptPrinterDriver';
-import { CashDrawerDriver } from './CashDrawerDriver';
+// One place for the scale, printer and drawer, whether this is the installed till or a browser.
+// There is no simulated hardware here: with no scale, the till asks for the weight.
+import { BrowserPrinter, BrowserScale, choosePort, serialSupported } from './BrowserSerial';
+import { desktop } from './desktop';
+import { buildReceipt, drawerKickBytes } from './escpos';
+import type { DeviceConfig, DeviceState, ReceiptLine } from './interfaces';
 
-export interface DeviceManagerState {
-  scaleConnected: boolean;
-  printerConnected: boolean;
-  drawerConnected: boolean;
-  scaleIsSimulator: boolean;
-  printerIsSimulator: boolean;
-  drawerIsSimulator: boolean;
-  serialSupported: boolean;
-  usbSupported: boolean;
-}
-
-type Listener = (state: DeviceManagerState) => void;
+const OFF: DeviceState = { scale: { link: 'off', weight: null }, printer: { link: 'off' } };
 
 class DeviceManager {
-  private scale: IScale = new ScaleSimulator();
-  private scanner: IBarcodeScanner = new BarcodeScannerSimulator();
-  private drawer: ICashDrawer = new CashDrawerSimulator();
-  private printer: IReceiptPrinter = new ReceiptPrinterSimulator();
-  private terminal: ICardTerminal = new CardTerminalSimulator();
+  private state: DeviceState = OFF;
+  private listeners = new Set<() => void>();
+  private config: DeviceConfig | null = null;
+  private applied = '';
+  private scale: BrowserScale | null = null;
+  private printer: BrowserPrinter | null = null;
 
-  private listeners: Set<Listener> = new Set();
-  private state: DeviceManagerState = {
-    scaleConnected: false,
-    printerConnected: false,
-    drawerConnected: false,
-    scaleIsSimulator: true,
-    printerIsSimulator: true,
-    drawerIsSimulator: true,
-    serialSupported: typeof navigator !== 'undefined' && 'serial' in navigator,
-    usbSupported: typeof navigator !== 'undefined' && 'usb' in navigator,
-  };
-
-  registerScale(driver: IScale) {
-    this.scale = driver;
-    this.update({ scaleIsSimulator: false });
+  constructor() {
+    if (desktop) {
+      desktop.devices.onState((s) => this.set(s));
+      void desktop.devices.state().then((s) => this.set(s));
+    }
   }
 
-  registerPrinter(driver: IReceiptPrinter) {
-    this.printer = driver;
-    this.update({ printerIsSimulator: false });
-  }
+  getState = () => this.state;
+  subscribe = (l: () => void) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
+  getConfig = () => this.config;
 
-  registerDrawer(driver: ICashDrawer) {
-    this.drawer = driver;
-    this.update({ drawerIsSimulator: false });
-  }
-
-  registerTerminal(driver: ICardTerminal) {
-    this.terminal = driver;
-  }
-
-  getScale(): IScale { return this.scale; }
-  getScanner(): IBarcodeScanner { return this.scanner; }
-  getDrawer(): ICashDrawer { return this.drawer; }
-  getPrinter(): IReceiptPrinter { return this.printer; }
-  getTerminal(): ICardTerminal { return this.terminal; }
-
-  subscribe(listener: Listener): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  }
-
-  getState(): DeviceManagerState { return this.state; }
-
-  private update(patch: Partial<DeviceManagerState>) {
+  private set(patch: Partial<DeviceState>) {
     this.state = { ...this.state, ...patch };
-    for (const l of this.listeners) l(this.state);
+    this.listeners.forEach((l) => l());
   }
 
-  /** Poll simulators (scale) and surface connection state to subscribers. */
-  syncStatus(skipUpdate = false) {
-    const scale = this.scale.isConnected ? this.scale.isConnected() : false;
-    const printerConnected = this.printer.getStatus ? this.printer.getStatus() === 'ready' : false;
-    const drawerConnected = this.drawer.isOpen ? this.drawer.isOpen() : false;
-    if (!skipUpdate) {
-      this.update({
-        scaleConnected: scale,
-        printerConnected,
-        drawerConnected,
-      });
-    }
-  }
-
-  /** Apply per-store device config: swaps in real drivers when enabled, else falls back to simulators. */
   applyConfig(config: DeviceConfig) {
-    if (config.scale?.enabled && this.state.serialSupported) {
-      this.registerScale(new ScaleSerialDriver(config.scale));
+    this.config = config;
+    const sig = JSON.stringify([config.scale, config.printer]);
+    if (desktop || sig === this.applied) return; // the installed till reads the same settings itself
+    this.applied = sig;
+    void this.scale?.stop();
+    this.scale = null; this.printer = null;
+    this.set({ ...OFF });
+    if (!serialSupported) {
+      if (config.scale?.enabled) this.set({ scale: { link: 'error', weight: null, message: 'Use Chrome or Edge, or the installed till, to connect a scale' } });
+      return;
     }
-    if (config.printer?.enabled && (this.state.usbSupported || this.state.serialSupported)) {
-      this.registerPrinter(new ReceiptPrinterDriver(config.printer));
+    if (config.scale?.enabled) void this.connectScale(false);
+    if (config.printer?.enabled) void this.connectPrinter(false);
+  }
+
+  /** choose = true opens the browser's port list and must come from a click. */
+  async connectScale(choose: boolean) {
+    if (!this.config || desktop) return;
+    try {
+      const port = choose ? await choosePort('scale') : undefined;
+      await this.scale?.stop();
+      const scale = new BrowserScale(this.config.scale.config, (link, weight, message) => { if (this.scale === scale) this.set({ scale: { link, weight, message } }); });
+      this.scale = scale;
+      void scale.start(port);
+    } catch (e) {
+      if ((e as Error).name !== 'NotFoundError') this.set({ scale: { link: 'error', weight: null, message: (e as Error).message } });
     }
-    if (config.drawer?.enabled) {
-      const drawer = new CashDrawerDriver(config.drawer);
-      if (config.drawer.mode === 'chained' && !this.state.printerIsSimulator) {
-        drawer.attachPrinter(this.printer as ReceiptPrinterDriver);
-      }
-      this.registerDrawer(drawer);
+  }
+
+  async connectPrinter(choose: boolean) {
+    if (!this.config || desktop) return;
+    try {
+      const port = choose ? await choosePort('printer') : undefined;
+      const p = new BrowserPrinter(this.config.printer.config);
+      const ok = await p.start(port);
+      this.printer = ok ? p : null;
+      this.set({ printer: ok ? { link: 'connected' } : { link: 'off', message: 'Click Connect to choose the printer' } });
+    } catch (e) {
+      if ((e as Error).name !== 'NotFoundError') this.set({ printer: { link: 'error', message: (e as Error).message } });
     }
+  }
+
+  private async send(bytes: Uint8Array): Promise<string | null> {
+    if (desktop) { const r = await desktop.devices.print(bytes); return r.ok ? null : r.error || 'The printer did not respond'; }
+    if (!this.printer) return 'No receipt printer connected';
+    try { await this.printer.write(bytes); return null; } catch (e) {
+      this.set({ printer: { link: 'error', message: (e as Error).message } });
+      return (e as Error).message;
+    }
+  }
+
+  get canPrint() { return !!this.config?.printer?.enabled && (!!desktop || this.state.printer.link === 'connected'); }
+
+  /** Returns null when printed, otherwise the reason. */
+  print(lines: ReceiptLine[]) { return this.send(buildReceipt(lines, this.config?.printer?.config?.columns ?? 48)); }
+
+  async openDrawer(): Promise<string | null> {
+    if (!this.config?.drawer?.enabled) return null;
+    return this.send(drawerKickBytes(this.config.drawer.config?.pin ?? 0));
   }
 }
 

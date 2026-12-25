@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
 import { formatCurrency } from '../../lib/formatCurrency';
+import PinPrompt from '../../components/Pos/PinPrompt';
+import { deviceManager } from '../../devices/DeviceManager';
+import { buildReceiptLines, receiptNumber } from '../../devices/escpos';
+import { localToday } from '../../lib/math';
 
 export default function PosTransactions() {
   const storeId = sessionStorage.getItem('pos_store_id');
@@ -9,7 +13,9 @@ export default function PosTransactions() {
 
   const [selectedTx, setSelectedTx] = useState<any>(null);
   const [voiding, setVoiding] = useState(false);
-  const [dateFilter, setDateFilter] = useState(new Date().toISOString().slice(0, 10));
+  const [askManager, setAskManager] = useState<string | null>(null);
+  const addToast = useAppStore((s) => s.addToast);
+  const [dateFilter, setDateFilter] = useState(localToday());
 
   useEffect(() => {
     if (storeId) {
@@ -17,15 +23,14 @@ export default function PosTransactions() {
     }
   }, [storeId, dateFilter]);
 
-  const handleVoid = async (txId: string) => {
-    if (!window.confirm('Void this transaction? This will restore inventory and loyalty cashback.')) return;
+  const handleVoid = async (txId: string, pin?: string) => {
+    if (!pin && !window.confirm('Void this sale? Stock and loyalty cashback go back to how they were.')) return;
     setVoiding(true);
-    const result = await voidSale(txId);
+    const result = await voidSale(txId, pin);
     setVoiding(false);
-    if (result.error) {
-      alert(result.error);
-      return;
-    }
+    if (result.needManagerPin && !pin) { setAskManager(txId); return; }
+    if (result.error) { addToast('error', result.error); return; }
+    addToast('success', 'Sale voided');
     if (storeId) fetchSaleTransactions(storeId, dateFilter);
   };
 
@@ -61,6 +66,7 @@ export default function PosTransactions() {
           <table className="data-table">
             <thead>
               <tr>
+                <th>Receipt</th>
                 <th>Time</th>
                 <th>Items</th>
                 <th>Total</th>
@@ -75,18 +81,19 @@ export default function PosTransactions() {
                 const itemCount = tx.sale_items?.length ?? 0;
                 return (
                   <tr key={tx.transaction_id} style={{ cursor: 'pointer' }} onClick={() => setSelectedTx(selectedTx?.transaction_id === tx.transaction_id ? null : tx)}>
+                    <td style={{ fontFamily: 'monospace' }}>{receiptNumber(tx)}</td>
                     <td>{new Date(tx.created_at).toLocaleTimeString('en-GB')}</td>
                     <td>{itemCount} item{itemCount !== 1 ? 's' : ''}</td>
                     <td style={{ fontFamily: 'monospace', fontWeight: 700 }}>{formatCurrency(tx.total_amount)}</td>
                     <td>{tx.discount_amount > 0 ? `-${formatCurrency(tx.discount_amount)}` : '—'}</td>
                     <td style={{ textTransform: 'capitalize' }}>{tx.payment_method}</td>
                     <td>
-                      <span className={`badge ${tx.status === 'void' ? 'badge-danger' : 'badge-success'}`}>
+                      <span className={`badge ${tx.status === 'void' ? 'badge-danger' : tx.status === 'waiting to send' ? 'badge-info' : 'badge-success'}`}>
                         {tx.status}
                       </span>
                     </td>
                     <td>
-                      {tx.status !== 'void' && (
+                      {tx.status === 'completed' && (
                         <button
                           className="btn btn-ghost"
                           style={{ fontSize: '0.75rem', padding: '4px 10px', color: 'var(--error)' }}
@@ -105,8 +112,17 @@ export default function PosTransactions() {
         </div>
       )}
 
+      <PinPrompt isOpen={!!askManager} onClose={() => setAskManager(null)} title="Manager PIN to void this sale"
+        onSuccess={(_u, pin) => { const id = askManager!; setAskManager(null); void handleVoid(id, pin); }} />
+
       {selectedTx && (
         <div className="card" style={{ marginTop: '16px', padding: '16px' }}>
+          {deviceManager.canPrint && (
+            <button className="btn btn-ghost btn-sm" style={{ float: 'right' }} onClick={async () => {
+              const problem = await deviceManager.print(buildReceiptLines(selectedTx, { name: storeName }));
+              if (problem) addToast('error', `Printer: ${problem}`);
+            }}>Reprint</button>
+          )}
           <h4 style={{ marginBottom: '12px' }}>
             Transaction Items · {new Date(selectedTx.created_at).toLocaleString('en-GB')}
           </h4>

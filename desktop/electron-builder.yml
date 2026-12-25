@@ -1,0 +1,20 @@
+appId: com.performabi.till
+productName: Performa Till
+directories: { output: release }
+files: [build/**, ui/**, package.json, '!**/prebuilds/{android,darwin,linux}*/**', '!**/prebuilds/win32-{arm64,ia32}/**']
+publish: null
+extraResources: [{ from: resources/raw-print.ps1, to: raw-print.ps1 }]
+npmRebuild: false
+asarUnpack: ['**/*.node']
+electronLanguages: [en-GB, en-US]
+win:
+  target: [{ target: nsis, arch: [x64] }]
+  icon: resources/icon.ico
+nsis:
+  oneClick: false
+  perMachine: true
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: always
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  artifactName: Performa-Till-Setup-${version}.exe

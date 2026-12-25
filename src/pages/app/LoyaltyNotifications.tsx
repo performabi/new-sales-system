@@ -69,7 +69,7 @@ export default function LoyaltyNotifications() {
     <div className="page-content">
       <div className="page-header">
         <h1>Loyalty Notifications</h1>
-        <p style={{ color: 'var(--text-muted)' }}>Send messages to customers — shown at the till when their loyalty card is scanned.</p>
+        <p style={{ color: 'var(--text-muted)' }}>Messages appear on the till screen for staff to pass on. They are not sent to customers' phones.</p>
       </div>
 
       <div className="card" style={{ maxWidth: '600px', padding: '24px', marginBottom: '24px' }}>

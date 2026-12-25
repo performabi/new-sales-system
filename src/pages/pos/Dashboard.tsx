@@ -10,8 +10,8 @@ export default function PosDashboard() {
   const openNewBasket = useAppStore((s) => s.openNewBasket);
   const [showPin, setShowPin] = useState(false);
 
-  const handleNewSale = (user: any) => {
-    openNewBasket(user.user_id, user.full_name);
+  const handleNewSale = (user: any, pin: string) => {
+    openNewBasket(user.user_id, user.full_name, pin);
     navigate(buildPosUrl(null, null, '/till'));
   };
 

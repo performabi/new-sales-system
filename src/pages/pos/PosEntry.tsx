@@ -3,6 +3,9 @@
 // admins (super_users) pick a tenant + store after PIN verification.
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import PairTill from '../../components/Pos/PairTill';
+import TillStatusBar from '../../components/Pos/TillStatusBar';
+import { desktop } from '../../devices/desktop';
 
 interface Tenant {
   tenant_id: string;
@@ -21,6 +24,9 @@ interface PosStore {
 export default function PosEntry() {
   const [step, setStep] = useState<'pin' | 'store'>('pin');
   const [pin, setPin] = useState('');
+  const [paired, setPaired] = useState<boolean | null>(desktop ? null : true);
+  const [company, setCompany] = useState(() => localStorage.getItem('pos_company') || '');
+  const [askCompany, setAskCompany] = useState(false);
   const [pinError, setPinError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [stores, setStores] = useState<PosStore[]>([]);
@@ -35,13 +41,15 @@ export default function PosEntry() {
     return name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'store';
   }
 
+  useEffect(() => { void desktop?.status().then((s) => setPaired(s.paired)); }, []);
+
   useEffect(() => {
     const existingStoreId = sessionStorage.getItem('pos_store_id');
     if (existingStoreId) {
       const rawSlug = sessionStorage.getItem('pos_tenant_slug');
       const storeName = sessionStorage.getItem('pos_store_name');
       const storeRef = storeName ? slugifyPos(storeName) : (sessionStorage.getItem('pos_store_number') || existingStoreId.slice(0, 8));
-      let slug = rawSlug && rawSlug !== 'store' ? rawSlug : null;
+      const slug = rawSlug && rawSlug !== 'store' ? rawSlug : null;
       if (slug) {
         navigate(`/pos/${encodeURIComponent(slug)}/${encodeURIComponent(storeRef)}/dashboard`, { replace: true });
         return;
@@ -89,15 +97,17 @@ export default function PosEntry() {
       const res = await fetch('/api/pos/pin-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin }),
+        body: JSON.stringify({ pin, tenant_slug: company.trim() || undefined }),
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.need_company) setAskCompany(true);
         setPinError(data.error || 'Invalid PIN');
         setPin('');
         setSubmitting(false);
         return;
       }
+      if (company.trim() && !desktop) localStorage.setItem('pos_company', company.trim());
       sessionStorage.setItem('pos_token', data.pending_token || data.pos_token);
       sessionStorage.setItem('pos_user_id', data.user.user_id);
       sessionStorage.setItem('pos_user_name', data.user.full_name || '');
@@ -107,7 +117,7 @@ export default function PosEntry() {
       if (data.kind === 'admin') {
         if (data.tenant_schema) {
           setAdminSchema(data.tenant_schema);
-          setSelectedTenant({ tenant_id: data.tenant_schema, name: data.tenant_name || data.user?.full_name || 'Your tenant', slug: '' });
+          setSelectedTenant({ tenant_id: data.tenant_schema, name: data.tenant_name || data.user?.full_name || 'Your tenant', slug: data.tenant_slug || '' });
           fetchStoresForSchema(data.tenant_schema);
         } else {
           setAdminSchema(null);
@@ -224,7 +234,11 @@ export default function PosEntry() {
     }
   };
 
+  if (paired === null) return null;
+  if (!paired) return <PairTill onPaired={() => setPaired(true)} />;
+
   return (
+    <><TillStatusBar />
     <div style={{ maxWidth: '720px', margin: '40px auto', padding: '0 16px' }}>
       {step === 'pin' && (
         <>
@@ -240,6 +254,13 @@ export default function PosEntry() {
             }}>
               {pin ? '\u2022'.repeat(pin.length) : '\u2014'}
             </div>
+
+            {(askCompany || company) && !desktop && (
+              <div style={{ maxWidth: '260px', margin: '0 auto 12px' }}>
+                <label className="form-label" htmlFor="company-code">Company code</label>
+                <input id="company-code" className="form-input" value={company} autoFocus={askCompany} onChange={(e) => setCompany(e.target.value)} />
+              </div>
+            )}
 
             {pinError && (
               <div style={{ color: 'var(--danger)', fontSize: '0.85rem', marginBottom: '12px' }}>{pinError}</div>
@@ -374,6 +395,6 @@ export default function PosEntry() {
           </button>
         </>
       )}
-    </div>
+    </div></>
   );
 }

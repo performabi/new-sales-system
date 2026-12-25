@@ -3,29 +3,18 @@
   "outputDirectory": "dist",
   "framework": "vite",
   "rewrites": [
-    {
-      "source": "/api/users/create",
-      "destination": "/api/users/create"
-    },
-    {
-      "source": "/api/users/:id/reset-password",
-      "destination": "/api/users/[id]"
-    },
-    {
-      "source": "/api/users/:id/resend-invite",
-      "destination": "/api/users/[id]"
-    },
-    {
-      "source": "/api/users/:id",
-      "destination": "/api/users/[id]"
-    },
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/[...path]?path=$1"
-    },
+    { "source": "/api/(.*)", "destination": "/api/[...path]?path=$1" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ],
+  "headers": [
     {
       "source": "/(.*)",
-      "destination": "/index.html"
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "Strict-Transport-Security", "value": "max-age=31536000" }
+      ]
     }
   ]
 }

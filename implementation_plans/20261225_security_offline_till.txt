@@ -1,0 +1,13 @@
+2026-12-25 — Security close-out, sales fixes and the installed till
+
+[x] Security: tenant checks, roles, PIN limits, RLS, super user policy (migration 012)
+[x] One API for development and production (the two-copies rule no longer applies)
+[x] Atomic sales and voids, VAT per line, manager PIN for voids
+[x] Scheduled prices, PDF reports, UK business days, reports over 1000 rows
+[x] Goods In shows only waiting orders, including part-delivered ones
+[x] Windows till: offline selling, sync, scale, printer, drawer, device catalogue
+[!] Hardware check on the real DS-782, RP-630 and drawer (needs the shop)
+[!] First run on a real Windows PC (built and tested on Linux only)
+[ ] Code-signing certificate, so Windows does not warn during install
+[ ] Automatic updates for the till
+[ ] Dojo card machine link (needs merchant API access)

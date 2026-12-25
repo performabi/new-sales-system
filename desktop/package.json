@@ -1,0 +1,27 @@
+{
+  "name": "performa-till",
+  "productName": "Performa Till",
+  "version": "1.0.0",
+  "description": "Till for butcher shops. Sells, weighs and prints with or without the internet.",
+  "author": "Performa BI",
+  "private": true,
+  "main": "build/main.cjs",
+  "scripts": {
+    "ui": "vite build --config vite.ui.config.ts",
+    "bundle": "node bundle.mjs",
+    "test": "tsx --test test/*.test.mts",
+    "start": "npm run ui && npm run bundle && electron .",
+    "dist": "npm run ui && npm run bundle && node ../scripts/check-secrets.mjs && node dist.mjs"
+  },
+  "dependencies": {
+    "serialport": "^13.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3"
+  }
+}

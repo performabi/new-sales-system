@@ -1,0 +1,122 @@
+// Who may do what. Every tenant request passes through authorizeTenant() and
+// routeAllowed(); anything not listed for staff needs a manager.
+import { getAdminClient, HttpError, platformRole, verifyPin, hashPin, isPosLoginThrottled, pinThrottleKey, recordPosAttempt, requestIp, type AuthEnv, type Identity } from './apiAuth.js';
+
+export type Role = 'user' | 'admin' | 'super_user' | 'super_admin';
+
+export interface Actor {
+  uid: string | null;
+  name: string | null;
+  role: Role;
+  schema: string;
+  /** Staff are tied to one store. Managers have none and may use any. */
+  storeId: string | null;
+  via: 'jwt' | 'pos' | 'device';
+  deviceId: string | null;
+}
+
+export const isManager = (role: string) => role === 'admin' || role === 'super_user' || role === 'super_admin';
+
+export async function assertTenant(env: AuthEnv, schema: string): Promise<{ tenant_id: string; name: string; slug: string; schema_name: string }> {
+  const { data, error } = await getAdminClient(env, 'public').from('tenants')
+    .select('tenant_id, name, slug, schema_name').eq('schema_name', schema).eq('is_active', true).maybeSingle();
+  if (error) throw new HttpError(500, 'Could not check the company');
+  if (!data) throw new HttpError(404, 'Tenant not found');
+  return data as any;
+}
+
+/** Membership comes from the company's own users table, never from the user's editable profile. */
+export async function authorizeTenant(env: AuthEnv, identity: Identity, schema: string, staffHeader?: string): Promise<Actor> {
+  await assertTenant(env, schema);
+  const denied = () => new HttpError(403, 'Not a member of this tenant');
+  const users = () => getAdminClient(env, schema).from('users').select('user_id, full_name, role, is_active, assigned_store_id');
+
+  if (identity.kind === 'device') {
+    if (identity.device.schema_name !== schema) throw denied();
+    let uid: string | null = null; let name: string | null = null;
+    if (staffHeader && /^[0-9a-f-]{36}$/i.test(staffHeader)) {
+      const { data } = await users().eq('user_id', staffHeader).eq('is_active', true).maybeSingle();
+      uid = data?.user_id ?? null; name = data?.full_name ?? null;
+    }
+    // A till is never more than staff. Manager actions need a manager's PIN.
+    return { uid, name, role: 'user', schema, storeId: identity.device.store_id, via: 'device', deviceId: identity.device.device_id };
+  }
+
+  if (identity.kind === 'pos') {
+    const p = identity.payload;
+    if (p.store_id === 'pending') throw new HttpError(403, 'Choose a store first');
+    if (p.schema !== schema) throw denied();
+    if (p.role === 'super_admin') {
+      if ((await platformRole(env, p.uid)) !== 'super_admin') throw denied();
+      return { uid: p.uid, name: null, role: 'super_admin', schema, storeId: null, via: 'pos', deviceId: null };
+    }
+  }
+  const uid = identity.kind === 'pos' ? identity.payload.uid : identity.user.id;
+  const { data } = await users().eq('user_id', uid).maybeSingle();
+  if (!data || !data.is_active) throw denied();
+  return {
+    uid, name: data.full_name, role: data.role as Role, schema,
+    storeId: isManager(data.role) ? null : data.assigned_store_id ?? 'none',
+    via: identity.kind, deviceId: null,
+  };
+}
+
+// Method + path a till operator (role "user") may call. Everything else needs a manager.
+const STAFF: Array<[string, RegExp]> = [
+  ['GET', /^plu$/], ['GET', /^plu\/ean\/[^/]+$/], ['GET', /^plu_categories$/], ['GET', /^item-sizing$/],
+  ['GET', /^settings\/(currency|devices|receipt|loyalty-cashback-percent)$/],
+  ['GET', /^checklists$/], ['GET', /^purchase-orders\/pending$/], ['POST', /^purchase-orders\/receive$/],
+  ['GET', /^pos\/clock-status$/], ['POST', /^pos\/clock-in$/], ['PUT', /^pos\/clock-out$/],
+  ['GET', /^loyalty-cards\/lookup\/[^/]+$/], ['GET', /^loyalty-notifications\/unseen$/],
+  ['GET', /^sales$/], ['POST', /^sales\/create$/], ['POST', /^sales\/void$/],
+  ['POST', /^me\/password-changed$/],
+];
+const DEVICE_ONLY = /^tills\/(bundle|sync)$/;
+
+export function routeAllowed(actor: Actor, method: string, path: string): boolean {
+  if (DEVICE_ONLY.test(path)) return actor.via === 'device';
+  if (isManager(actor.role)) return true;
+  return STAFF.some(([m, re]) => m === method && re.test(path));
+}
+
+/** Staff can only touch their own store. Returns the store to use. */
+export function scopeStore(actor: Actor, requested: unknown): string | null {
+  const wanted = typeof requested === 'string' && requested ? requested : null;
+  if (!actor.storeId) return wanted;
+  if (wanted && wanted !== actor.storeId) throw new HttpError(403, 'You can only work in your own store');
+  return actor.storeId;
+}
+
+export interface PinUser { user_id: string; full_name: string; role: Role; assigned_store_id: string | null }
+
+/** Identify an active member of staff by PIN, with guess limiting per company and place. */
+export async function staffByPin(env: AuthEnv, req: any, schema: string, pin: unknown, source?: string): Promise<PinUser> {
+  if (!/^\d{4,8}$/.test(String(pin ?? ''))) throw new HttpError(400, 'PIN must be 4-8 digits');
+  const ip = requestIp(req);
+  const key = pinThrottleKey(schema, source || ip);
+  if (await isPosLoginThrottled(env, key)) throw new HttpError(429, 'Too many attempts. Try again in 15 minutes.');
+  const db = getAdminClient(env, schema);
+  const { data } = await db.from('users').select('user_id, full_name, role, assigned_store_id, pin_hash').eq('is_active', true);
+  for (const u of data || []) {
+    const check = verifyPin(String(pin), u.pin_hash);
+    if (!check.ok) continue;
+    if (check.upgradedHash) await db.from('users').update({ pin_hash: check.upgradedHash }).eq('user_id', u.user_id);
+    await recordPosAttempt(env, key, true, ip);
+    return { user_id: u.user_id, full_name: u.full_name, role: u.role, assigned_store_id: u.assigned_store_id };
+  }
+  await recordPosAttempt(env, key, false, ip);
+  throw new HttpError(401, 'Invalid PIN');
+}
+
+export async function pinInUse(env: AuthEnv, schema: string, pin: string, exceptUser?: string): Promise<boolean> {
+  const { data } = await getAdminClient(env, schema).from('users').select('user_id, pin_hash').not('pin_hash', 'is', null);
+  return (data || []).some((u: any) => u.user_id !== exceptUser && verifyPin(pin, u.pin_hash).ok);
+}
+
+export const MANAGER_PIN_MIN = 6;
+export function pinError(pin: unknown, role: string): string | null {
+  if (!/^\d{4,8}$/.test(String(pin ?? ''))) return 'PIN must be 4-8 digits';
+  if (isManager(role) && String(pin).length < MANAGER_PIN_MIN) return `Managers need a PIN of at least ${MANAGER_PIN_MIN} digits`;
+  return null;
+}
+export { hashPin };

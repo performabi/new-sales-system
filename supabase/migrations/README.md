@@ -12,7 +12,7 @@ public schema (your team only)
 ├── plans                    — subscription tiers
 ├── tenants                  — registered companies (points to their schema)
 ├── tenant_subscriptions     — plan assignments
-├── exec_sql(text)           — helper to run raw SQL via RPC
+├── pos_devices, device_profiles — installed tills and the device catalogue
 └── provision_tenant()       — function that creates a full tenant schema
 
 tenant_<uuid> schema (one per company)
@@ -33,7 +33,9 @@ Run these in the Supabase SQL Editor in this exact order:
  1. 000_public_tables.sql         — shared tables + RLS
  2. 001_provision_function.sql    — provision_tenant() function
  3. 002_seed_plans.sql            — default pricing plans
- 4. (skip 999 files — those are for teardown only)
+ 4. 003, 005, 006, 007 to 011    — in number order
+ 5. 012_security_sales_tills.sql  — security, sales, VAT, tills (safe to run twice)
+ 6. (skip 999 files — those are for teardown only)
 ```
 
 After migrations, create your first super admin:
@@ -67,7 +69,7 @@ SELECT provision_tenant(
 
 | File | Purpose |
 |---|---|
-| `000_public_tables.sql` | Shared tables: super_users, plans, tenants, subscriptions, exec_sql() |
+| `000_public_tables.sql` | Shared tables: super_users, plans, tenants, subscriptions |
 | `001_provision_function.sql` | `provision_tenant()` — creates a full tenant schema with 18 tables + RLS |
 | `002_seed_plans.sql` | Default plans (Starter, Professional, Enterprise) |
 | `999_clear_all_data.sql` | TRUNCATE all data across all tenant schemas + public (keeps structure) |

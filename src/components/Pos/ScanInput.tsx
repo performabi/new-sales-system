@@ -1,70 +1,61 @@
-import { useState, useRef, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Plu } from '../../types';
 
 interface ScanInputProps {
   onPluFound: (plu: Plu) => void;
   onBarcodeLookup: (barcode: string) => Promise<Plu | null>;
+  /** True while a dialog is open, so a stray scan never lands in the basket. */
+  paused?: boolean;
 }
 
-export default function ScanInput({ onPluFound, onBarcodeLookup }: ScanInputProps) {
-  const [buffer, setBuffer] = useState('');
-  const [manualBarcode, setManualBarcode] = useState('');
+export default function ScanInput({ onPluFound, onBarcodeLookup, paused }: ScanInputProps) {
+  const [typed, setTyped] = useState('');
   const [searching, setSearching] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [missing, setMissing] = useState<string | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const latest = useRef({ onPluFound, onBarcodeLookup });
+  useEffect(() => { latest.current = { onPluFound, onBarcodeLookup }; });
 
-  // Keyboard wedge handler: capture rapid keystrokes (barcode scanner emulates keyboard)
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') {
-        if (buffer.length > 3) {
-          e.preventDefault();
-          const code = buffer;
-          setBuffer('');
-          handleBarcode(code);
-        }
-        return;
-      }
-      if (e.key.length === 1 && e.key !== ' ') {
-        setBuffer((prev) => prev + e.key);
-        if (timerRef.current) clearTimeout(timerRef.current);
-        timerRef.current = setTimeout(() => setBuffer(''), 200);
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [buffer]);
-
-  const handleBarcode = async (code: string) => {
-    setSearching(true);
+  const lookup = useCallback(async (code: string) => {
+    setSearching(true); setMissing(null);
     try {
-      const plu = await onBarcodeLookup(code);
-      if (plu) onPluFound(plu);
-    } finally {
-      setSearching(false);
-    }
-  };
+      const plu = await latest.current.onBarcodeLookup(code);
+      if (plu) latest.current.onPluFound(plu); else setMissing(code);
+    } finally { setSearching(false); }
+  }, []);
 
-  const handleManualSubmit = async () => {
-    if (!manualBarcode.trim()) return;
-    await handleBarcode(manualBarcode.trim());
-    setManualBarcode('');
+  // A scanner types very fast and ends with Enter. People do not.
+  useEffect(() => {
+    if (paused) return;
+    let buffer = ''; let last = 0;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target === field.current || e.ctrlKey || e.metaKey || e.altKey) return; // our own box handles itself
+      const now = performance.now();
+      if (now - last > 60) buffer = '';
+      last = now;
+      if (e.key === 'Enter') {
+        if (buffer.length >= 6) { e.preventDefault(); e.stopPropagation(); void lookup(buffer); }
+        buffer = '';
+      } else if (e.key.length === 1) buffer += e.key;
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [paused, lookup]);
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = typed.trim();
+    if (!code || searching) return;
+    setTyped('');
+    void lookup(code);
   };
 
   return (
-    <div style={{ display: 'flex', gap: '8px', padding: '8px', flexShrink: 0 }}>
-      <input
-        ref={inputRef}
-        type="text"
-        placeholder="Type barcode manually…"
-        value={manualBarcode}
-        onChange={(e) => setManualBarcode(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter') handleManualSubmit(); }}
-        style={{ flex: 1, padding: '8px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: '#fff' }}
-      />
-      <button className="btn btn-primary" onClick={handleManualSubmit} disabled={searching || !manualBarcode.trim()}>
-        {searching ? '…' : 'Search'}
-      </button>
-    </div>
+    <form onSubmit={submit} style={{ display: 'flex', gap: '8px', padding: '8px', flexShrink: 0, alignItems: 'center' }}>
+      <input ref={field} type="text" placeholder="Scan or type a barcode…" aria-label="Barcode" value={typed} onChange={(e) => setTyped(e.target.value)}
+        style={{ flex: 1, padding: '8px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: '#fff' }} />
+      {missing && <span role="alert" style={{ color: 'var(--error)', fontSize: '0.85rem' }}>No product for {missing}</span>}
+      <button className="btn btn-primary" type="submit" disabled={searching || !typed.trim()}>{searching ? '…' : 'Search'}</button>
+    </form>
   );
 }

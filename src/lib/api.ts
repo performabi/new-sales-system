@@ -23,7 +23,7 @@ function isPublicApiPath(path: string, method?: string) {
 
 export async function apiFetch(path: string, options?: RequestInit) {
   const auth = useAuthStore.getState();
-  const schema = auth.activeTenantSchema || (auth.user?.user_metadata?.tenant_schema as string | undefined);
+  const schema = auth.activeTenantSchema || (!auth.session && sessionStorage.getItem('pos_tenant_schema')) || (auth.user?.user_metadata?.tenant_schema as string | undefined);
   const separator = path.includes('?') ? '&' : '?';
   const url = schema ? `${path}${separator}tenant_schema=${encodeURIComponent(schema)}` : path;
   const headers = authHeaders(options);
@@ -32,10 +32,7 @@ export async function apiFetch(path: string, options?: RequestInit) {
   // Stale/expired browser session: sign out cleanly instead of showing
   // "Unauthorized" errors on every page.
   if (res.status === 401 && hadBearer && !isPublicApiPath(path, options?.method)) {
-    useAuthStore.getState().signOut();
-    if (typeof window !== 'undefined') {
-      window.location.assign('/');
-    }
+    void useAuthStore.getState().signOut().then(() => window.location.assign('/'));
   }
   return res;
 }

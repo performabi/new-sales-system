@@ -2,19 +2,20 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
 import { apiFetch } from '../../lib/api';
+import { localToday } from '../../lib/math';
 import { REPORTS } from '../../lib/reports';
 
 function dateNDaysAgo(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() - days);
-  return d.toISOString().slice(0, 10);
+  return localToday(d);
 }
 
 export default function Reporting() {
   const { stores, fetchStores } = useAppStore();
 
   const [startDate, setStartDate] = useState(dateNDaysAgo(30));
-  const [endDate, setEndDate] = useState(new Date().toISOString().slice(0, 10));
+  const [endDate, setEndDate] = useState(localToday());
   const [storeId, setStoreId] = useState('');
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [reportData, setReportData] = useState<any[]>([]);
@@ -22,7 +23,6 @@ export default function Reporting() {
   const [reportSummary, setReportSummary] = useState<Record<string, any> | null>(null);
   const [reportError, setReportError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [format, setFormat] = useState<'html' | 'csv'>('html');
 
   useEffect(() => {
     if (stores.length === 0) fetchStores();
@@ -95,6 +95,8 @@ export default function Reporting() {
         a.download = filename;
         a.click();
         window.URL.revokeObjectURL(url_);
+      } else {
+        setReportError((await res.json().catch(() => null))?.error || 'The export failed');
       }
     } catch (err) {
       console.error('exportReport error:', err);
@@ -103,7 +105,7 @@ export default function Reporting() {
 
   const preset = (days: number) => {
     setStartDate(dateNDaysAgo(days));
-    setEndDate(new Date().toISOString().slice(0, 10));
+    setEndDate(localToday());
   };
 
   const selectedReport = selectedReportId ? REPORTS.find((r) => r.id === selectedReportId) : null;
@@ -156,20 +158,15 @@ export default function Reporting() {
             </select>
           </div>
 
-          <div style={{ flex: '1 1 120px', minWidth: '120px' }}>
-            <label className="form-label">Format</label>
-            <select className="form-input" value={format} onChange={(e) => setFormat(e.target.value as any)}>
-              <option value="html">HTML</option>
-              <option value="csv">CSV</option>
-            </select>
-          </div>
-
           <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
             <button className="btn btn-primary" onClick={runReport} disabled={!selectedReportId || loading}>
               {loading ? 'Running…' : 'Run Report'}
             </button>
             <button className="btn btn-secondary" onClick={() => exportReport('csv')} disabled={!selectedReportId || loading || reportData.length === 0}>
               Export CSV
+            </button>
+            <button className="btn btn-secondary" onClick={() => exportReport('pdf')} disabled={!selectedReportId || loading || reportData.length === 0}>
+              Export PDF
             </button>
           </div>
         </div>

@@ -132,3 +132,9 @@
     padding: 16px;
   }
 }
+
+/* The till fills the space between the header and the bottom of the screen */
+.terminal-content.terminal-content-till { padding: 0; max-width: none; width: 100%; min-height: 0; overflow: hidden; }
+.terminal-layout:has(.terminal-content-till) { height: 100vh; }
+.terminal-content-till > div { flex: 1; }
+.terminal-content.terminal-content-till { display: flex; flex-direction: column; flex: 1; }

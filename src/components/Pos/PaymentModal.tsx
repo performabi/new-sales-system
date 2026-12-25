@@ -2,106 +2,83 @@ import { useState } from 'react';
 import Modal from '../UI/Modal';
 
 interface PaymentModalProps {
-  isOpen: boolean;
   onClose: () => void;
-  onPay: (method: string, note?: string, amountTendered?: number) => void;
+  /** Resolves to an error message, or null when the sale is recorded. */
+  onPay: (method: string, note?: string, amountTendered?: number) => Promise<string | null>;
   total: number;
   currencySymbol: string;
 }
 
-export default function PaymentModal({ isOpen, onClose, onPay, total, currencySymbol }: PaymentModalProps) {
+const METHODS = [
+  { value: 'cash', label: 'Cash' },
+  { value: 'card', label: 'Card' },
+  { value: 'contactless', label: 'Contactless' },
+  { value: 'transfer', label: 'Bank Transfer' },
+];
+const field = { width: '100%', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: '#fff' };
+
+/** Mounted fresh for each payment, so the last customer's cash never carries over. */
+export default function PaymentModal({ onClose, onPay, total, currencySymbol }: PaymentModalProps) {
   const [method, setMethod] = useState('cash');
   const [note, setNote] = useState('');
-  const [amountTendered, setAmountTendered] = useState(total);
+  const [tendered, setTendered] = useState(total.toFixed(2));
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const change = Math.max(0, amountTendered - total);
+  const cash = Number(tendered) || 0;
+  const change = Math.round((cash - total) * 100) / 100;
+  const byMachine = method === 'card' || method === 'contactless';
 
-  const handleSubmit = async () => {
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
-    onPay(method, note || undefined, method === 'cash' ? amountTendered : undefined);
-    setSubmitting(false);
+    setError(null);
+    const problem = await onPay(method, note.trim() || undefined, method === 'cash' ? cash : undefined);
+    if (problem) { setError(problem); setSubmitting(false); }
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Payment">
-      <div style={{ minWidth: '320px' }}>
+    <Modal isOpen onClose={submitting ? () => {} : onClose} title="Payment">
+      <form style={{ minWidth: '320px' }} onSubmit={submit}>
         <div style={{ textAlign: 'center', marginBottom: '20px' }}>
           <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>Total Due</div>
-          <div style={{ fontSize: '2.5rem', fontWeight: 700, fontFamily: 'monospace', color: 'var(--accent)' }}>
-            {currencySymbol}{total.toFixed(2)}
-          </div>
+          <div style={{ fontSize: '2.5rem', fontWeight: 700, fontFamily: 'monospace', color: 'var(--accent)' }}>{currencySymbol}{total.toFixed(2)}</div>
         </div>
-
-        <div style={{ marginBottom: '16px' }}>
-          <label style={{ fontSize: '0.85rem', display: 'block', marginBottom: '6px' }}>Payment Method</label>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            {[
-              { value: 'cash', label: 'Cash' },
-              { value: 'card', label: 'Card' },
-              { value: 'contactless', label: 'Contactless' },
-              { value: 'transfer', label: 'Bank Transfer' },
-            ].map((opt) => (
-              <button
-                key={opt.value}
-                className={`btn ${method === opt.value ? 'btn-primary' : 'btn-ghost'}`}
-                style={{ flex: 1, fontSize: '0.8rem' }}
-                onClick={() => setMethod(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+        <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }} role="group" aria-label="Payment method">
+          {METHODS.map((o) => (
+            <button key={o.value} type="button" aria-pressed={method === o.value} className={`btn ${method === o.value ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ flex: 1, fontSize: '0.8rem' }} onClick={() => setMethod(o.value)}>{o.label}</button>
+          ))}
         </div>
-
+        {byMachine && (
+          <p style={{ padding: '10px 12px', marginBottom: '16px', borderRadius: '8px', background: 'rgba(255,200,87,0.15)', border: '1px solid rgba(255,200,87,0.4)', fontSize: '0.85rem' }}>
+            Take {currencySymbol}{total.toFixed(2)} on the card machine first. Confirm here only when it says approved.
+          </p>
+        )}
         {method === 'cash' && (
           <div style={{ marginBottom: '16px' }}>
-            <label style={{ fontSize: '0.85rem', display: 'block', marginBottom: '6px' }}>Amount Tendered</label>
-            <input
-              type="number"
-              step="0.01"
-              min={total}
-              value={amountTendered}
-              onChange={(e) => setAmountTendered(Number(e.target.value) || 0)}
-              style={{ width: '100%', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: '#fff', fontFamily: 'monospace', fontSize: '1.2rem', textAlign: 'right' }}
-              autoFocus
-            />
-            {change > 0 && (
-              <div style={{ textAlign: 'right', marginTop: '4px', fontSize: '0.9rem', color: 'var(--accent)' }}>
-                Change: {currencySymbol}{change.toFixed(2)}
-              </div>
-            )}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', marginTop: '8px' }}>
+            <label htmlFor="tendered" style={{ fontSize: '0.85rem', display: 'block', marginBottom: '6px' }}>Cash given</label>
+            <input id="tendered" type="number" step="0.01" min="0" value={tendered} autoFocus onFocus={(e) => e.target.select()}
+              onChange={(e) => setTendered(e.target.value)} style={{ ...field, fontFamily: 'monospace', fontSize: '1.2rem', textAlign: 'right' }} />
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '6px', marginTop: '8px' }}>
+              <button type="button" className="btn btn-ghost" style={{ fontSize: '0.8rem', padding: '8px' }} onClick={() => setTendered(total.toFixed(2))}>Exact</button>
               {[5, 10, 20, 50].map((v) => (
-                <button key={v} className="btn btn-ghost" style={{ fontSize: '0.8rem', padding: '8px' }}
-                  onClick={() => setAmountTendered(v)}>
-                  {currencySymbol}{v}
-                </button>
+                <button key={v} type="button" className="btn btn-ghost" style={{ fontSize: '0.8rem', padding: '8px' }} onClick={() => setTendered(String(v))}>{currencySymbol}{v}</button>
               ))}
+            </div>
+            <div style={{ textAlign: 'right', marginTop: '8px', fontSize: '1.1rem', fontWeight: 700, color: change < 0 ? 'var(--error)' : 'var(--accent)' }}>
+              {change < 0 ? `${currencySymbol}${(-change).toFixed(2)} short` : `Change ${currencySymbol}${change.toFixed(2)}`}
             </div>
           </div>
         )}
-
-        <div style={{ marginBottom: '16px' }}>
-          <label style={{ fontSize: '0.85rem', display: 'block', marginBottom: '6px' }}>Note (optional)</label>
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="e.g. card last 4 digits"
-            style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: '#fff' }}
-          />
-        </div>
-
-        <button
-          className="btn btn-primary"
-          style={{ width: '100%', padding: '14px', fontSize: '1.1rem' }}
-          onClick={handleSubmit}
-          disabled={submitting || (method === 'cash' && amountTendered < total)}
-        >
-          {submitting ? 'Processing…' : `Confirm Payment ${currencySymbol}${total.toFixed(2)}`}
+        <label htmlFor="pay-note" style={{ fontSize: '0.85rem', display: 'block', marginBottom: '6px' }}>Note (optional)</label>
+        <input id="pay-note" type="text" value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} style={{ ...field, marginBottom: '16px' }} />
+        {error && <p role="alert" style={{ color: 'var(--error)', marginBottom: '12px' }}>{error}</p>}
+        <button type="submit" className="btn btn-primary" style={{ width: '100%', padding: '14px', fontSize: '1.1rem' }} disabled={submitting || (method === 'cash' && change < 0)}>
+          {submitting ? 'Saving…' : `Confirm Payment ${currencySymbol}${total.toFixed(2)}`}
         </button>
-      </div>
+      </form>
     </Modal>
   );
 }

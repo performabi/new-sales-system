@@ -81,22 +81,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       if (!authListenerRegistered) {
         authListenerRegistered = true;
-        supabase.auth.onAuthStateChange(async (event, session) => {
-          try {
-            set({ session, user: session?.user ?? null });
-
-            if (event === 'PASSWORD_RECOVERY') {
-              set({ isRecoveryMode: true });
-              return;
-            }
-
-            if (session?.user) {
-              await resolveUserTypeOnce(session.user, supabase, set);
-            } else {
-              set({ profile: null, superUser: null, userType: null, isRecoveryMode: false });
-            }
-          } catch {
-            console.warn('onAuthStateChange handler failed.');
+        // Supabase holds its login lock while this callback runs, so it must not wait
+        // on another Supabase call here. Looking the user up happens just after.
+        supabase.auth.onAuthStateChange((event, session) => {
+          set({ session, user: session?.user ?? null });
+          if (event === 'PASSWORD_RECOVERY') {
+            set({ isRecoveryMode: true });
+          } else if (session?.user) {
+            const user = session.user;
+            setTimeout(() => { resolveUserTypeOnce(user, supabase, set).catch(() => console.warn('Could not load the user profile.')); }, 0);
+          } else {
+            set({ profile: null, superUser: null, userType: null, isRecoveryMode: false });
           }
         });
       }
@@ -158,7 +153,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     sessionStorage.removeItem('pos_user_name');
     sessionStorage.removeItem('pos_user_role');
     sessionStorage.removeItem('pos_store_number');
-    window.location.href = '/';
+    sessionStorage.removeItem('pos_tenant_schema');
+    sessionStorage.removeItem('pos_tenant_slug');
+    window.location.href = window.posDesktop ? '/pos/access' : '/';
   },
 
   changePassword: async (newPassword) => {
@@ -172,13 +169,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         const state = get();
         const tenantSchema = state.activeTenantSchema || state.user?.user_metadata?.tenant_schema;
         if (tenantSchema) {
-          const tenantClient = getSupabaseClient(tenantSchema);
-          const { error: dbError } = await tenantClient
-            .from('users')
-            .update({ requires_password_change: false })
-            .eq('user_id', data.user.id);
-
-          if (dbError) return { error: dbError.message };
+          const res = await fetch(`/api/me/password-changed?tenant_schema=${encodeURIComponent(tenantSchema)}`, {
+            method: 'POST', headers: { Authorization: `Bearer ${state.session?.access_token ?? ''}` },
+          });
+          if (!res.ok) return { error: 'Password changed, but the reminder could not be cleared. Sign in again.' };
         }
 
         const currentProfile = state.profile;
@@ -229,7 +223,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({
         profile: { ...raw, assigned_store_name: raw.stores?.name ?? undefined },
         superUser: null,
-        userType: raw.role === 'admin' ? 'tenant_admin' : 'tenant_user',
+        userType: raw.role !== 'user' ? 'tenant_admin' : 'tenant_user',
         activeTenantSchema: schema,
         pendingTenants: null,
       });
@@ -327,7 +321,7 @@ async function resolveUserType(
       set({
         profile: { ...raw, assigned_store_name: raw.stores?.name ?? undefined },
         superUser: null,
-        userType: raw.role === 'admin' ? 'tenant_admin' : 'tenant_user',
+        userType: raw.role !== 'user' ? 'tenant_admin' : 'tenant_user',
         activeTenantSchema: schemas[0],
         pendingTenants: null,
       });

@@ -4,6 +4,7 @@ import { useAppStore } from '../../store/appStore';
 import type { Plu, VatClass } from '../../types';
 import DataTable from '../../components/UI/DataTable';
 import Modal from '../../components/UI/Modal';
+import PriceSchedule from './PriceSchedule';
 import { formatCurrency, getCurrencySymbol } from '../../lib/formatCurrency';
 
 const VAT_OPTIONS: { value: VatClass; label: string }[] = [
@@ -62,6 +63,7 @@ export default function PluPage() {
   // Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
+  const [scheduling, setScheduling] = useState<Plu | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(emptyForm());
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -232,6 +234,9 @@ export default function PluPage() {
         <button className="btn btn-sm btn-ghost" onClick={(e) => { e.stopPropagation(); openEditModal(plu); }}>
           Edit
         </button>
+        <button className="btn btn-sm btn-ghost" onClick={(e) => { e.stopPropagation(); setScheduling(plu); }}>
+          Schedule
+        </button>
         <button className="btn btn-sm btn-danger" onClick={(e) => { e.stopPropagation(); handleDelete(plu); }}>
           Delete
         </button>
@@ -305,6 +310,8 @@ export default function PluPage() {
       ) : (
         <DataTable columns={columns} data={tableData} emptyMessage="No PLUs found." />
       )}
+
+      {scheduling && <PriceSchedule plu={scheduling} stores={stores} onClose={() => { setScheduling(null); fetchPlus(); }} />}
 
       {/* ── Add / Edit Modal ── */}
       <Modal

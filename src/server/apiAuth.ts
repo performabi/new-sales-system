@@ -26,6 +26,10 @@ export function getAdminClient(env: AuthEnv, schema?: string) {
   return createClient(env.supabaseUrl, env.serviceRole, opts);
 }
 
+export function sha256(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
+
 // ---------------- PIN hashing (salted SHA-256 with legacy migration) ----------------
 
 const PIN_ITERATIONS = 1000;
@@ -59,8 +63,9 @@ export function verifyPin(
   }
 
   // Legacy unsalted single SHA-256 — verify then transparently upgrade
-  const legacy = crypto.createHash('sha256').update(pin).digest('hex');
-  if (crypto.timingSafeEqual(Buffer.from(legacy, 'hex'), Buffer.from(stored, 'hex'))) {
+  const legacy = crypto.createHash('sha256').update(pin).digest();
+  const old = Buffer.from(stored, 'hex');
+  if (old.length === legacy.length && crypto.timingSafeEqual(legacy, old)) {
     return { ok: true, upgradedHash: hashPin(pin) };
   }
   return { ok: false };
@@ -95,8 +100,9 @@ export function signPosToken(env: AuthEnv, payload: Omit<PosTokenPayload, 'v' | 
 export function verifyPosToken(env: AuthEnv, token: string): PosTokenPayload | null {
   const [data, sig] = token.split('.');
   if (!data || !sig) return null;
-  const expected = crypto.createHmac('sha256', posSecret(env)).update(data).digest('hex');
-  if (!crypto.timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expected, 'hex'))) return null;
+  const expected = crypto.createHmac('sha256', posSecret(env)).update(data).digest();
+  const given = Buffer.from(sig, 'hex');
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return null;
   try {
     const payload = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as PosTokenPayload;
     if (payload.v !== 1 || !payload.uid || !payload.schema) return null;
@@ -109,7 +115,10 @@ export function verifyPosToken(env: AuthEnv, token: string): PosTokenPayload | n
 
 // ---------------- Request identity ----------------
 
+export interface DeviceRow { device_id: string; schema_name: string; store_id: string; name: string }
+
 export type Identity =
+  | { kind: 'device'; device: DeviceRow }
   | { kind: 'jwt'; user: any }
   | { kind: 'pos'; payload: PosTokenPayload };
 
@@ -127,6 +136,13 @@ export function getPosToken(req: any): string | null {
 }
 
 export async function resolveIdentity(req: any, env: AuthEnv): Promise<Identity | null> {
+  const till = req.headers?.['x-device-token'];
+  if (typeof till === 'string' && till) {
+    const { data } = await getAdminClient(env, 'public').from('pos_devices')
+      .select('device_id, schema_name, store_id, name').eq('token_hash', sha256(till)).is('revoked_at', null).maybeSingle();
+    if (!data) throw new HttpError(401, 'TILL_REVOKED');
+    return { kind: 'device', device: data as DeviceRow };
+  }
   const jwt = getBearerToken(req);
   if (jwt) {
     const client = getAdminClient(env, 'public');
@@ -150,28 +166,22 @@ export function tenantSchemasOf(user: any): string[] {
   return [];
 }
 
-export function identityHasSchema(identity: Identity, schema: string): boolean {
-  if (identity.kind === 'pos') {
-    return identity.payload.role === 'super_admin' || identity.payload.schema === schema;
-  }
-  return tenantSchemasOf(identity.user).includes(schema);
-}
-
+// NOTE: user_metadata can be edited by the user. tenantSchemasOf() is only a hint
+// for choosing a default company; access is always decided in access.ts against
+// the company's own users table.
 export function defaultSchemaFor(identity: Identity): string | undefined {
+  if (identity.kind === 'device') return identity.device.schema_name;
   if (identity.kind === 'pos') return identity.payload.schema;
   const schemas = tenantSchemasOf(identity.user);
   return schemas.length === 1 ? schemas[0] : undefined;
 }
 
-export async function isSuperAdminUser(env: AuthEnv, userId: string): Promise<boolean> {
-  const client = getAdminClient(env, 'public');
-  const { data } = await client
-    .from('super_users')
-    .select('role')
-    .eq('super_user_id', userId)
-    .eq('is_active', true)
-    .maybeSingle();
-  return !!data && (data.role === 'super_admin' || data.role === 'support');
+export type PlatformRole = 'super_admin' | 'support';
+
+export async function platformRole(env: AuthEnv, userId: string): Promise<PlatformRole | null> {
+  const { data } = await getAdminClient(env, 'public')
+    .from('super_users').select('role').eq('super_user_id', userId).eq('is_active', true).maybeSingle();
+  return data?.role === 'super_admin' || data?.role === 'support' ? data.role : null;
 }
 
 // ---------------- Public path allowlist ----------------
@@ -183,6 +193,7 @@ export function isPublicPath(method: string, path: string): boolean {
   if (path === 'app/tenant-info') return true;
   if (path === 'public/tenants') return true;
   if (path === 'loyalty-cards/create') return true;
+  if (path === 'tills/activate' && method === 'POST') return true; // one-time pairing code
   // Store listing for the public loyalty-registration flow (slug-based only)
   if (path === 'stores' && method === 'GET') return true;
   return false;
@@ -190,21 +201,19 @@ export function isPublicPath(method: string, path: string): boolean {
 
 // ---------------- POS login rate limiting (DB-backed, serverless-safe) ----------------
 
-export async function isPosLoginThrottled(env: AuthEnv, identifier: string): Promise<boolean> {
-  try {
-    const client = getAdminClient(env, 'public');
-    const since = new Date(Date.now() - 15 * 60 * 1000).toISOString();
-    const { count } = await client
-      .from('pos_login_attempts')
-      .select('attempt_id', { count: 'exact', head: true })
-      .eq('identifier', identifier)
-      .eq('success', false)
-      .gte('attempted_at', since);
-    return (count ?? 0) >= 10;
-  } catch {
-    // fail open: never block logins because of throttling infrastructure
-    return false;
-  }
+async function attemptsSince(env: AuthEnv, identifier: string, failuresOnly: boolean): Promise<number> {
+  const since = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+  let q = getAdminClient(env, 'public').from('pos_login_attempts')
+    .select('attempt_id', { count: 'exact', head: true }).eq('identifier', identifier).gte('attempted_at', since);
+  if (failuresOnly) q = q.eq('success', false);
+  const { count, error } = await q;
+  if (error) console.error('Attempt counter unavailable:', error.message);
+  return count ?? 0;
+}
+
+/** Limits guesses per place (IP or till), never per PIN: a per-PIN limit stops nothing. */
+export async function isPosLoginThrottled(env: AuthEnv, identifier: string, max = 10, failuresOnly = true): Promise<boolean> {
+  return (await attemptsSince(env, identifier, failuresOnly)) >= max;
 }
 
 export async function recordPosAttempt(env: AuthEnv, identifier: string, success: boolean, ip?: string): Promise<void> {
@@ -216,18 +225,15 @@ export async function recordPosAttempt(env: AuthEnv, identifier: string, success
   }
 }
 
-// Deterministic throttle bucket for a PIN attempt. Buckets by the exact PIN
-// value (not length) so that two users who merely share a digit-count are not
-// throttled together. PINs are unique per tenant (see 0d), so a value maps to
-// at most one user within a tenant; the optional schema keeps buckets
-// tenant-scoped where one is known.
-export function pinThrottleKey(schema: string | null | undefined, pin: string): string {
-  const scope = schema && schema !== 'public' ? schema : 'global';
-  const digest = crypto.createHash('sha256').update(`${scope}:${pin}`).digest('hex').slice(0, 24);
-  return `pin:${scope}:${digest}`;
+/** Bucket for PIN attempts: which company, and where the attempt came from. */
+export function pinThrottleKey(schema: string | null | undefined, source: string): string {
+  return `pin:${schema && schema !== 'public' ? schema : 'global'}:${source || 'unknown'}`;
 }
 
 export function requestIp(req: any): string {
+  // Vercel sets these itself, so a caller cannot fake them there.
+  const real = req.headers?.['x-real-ip'];
+  if (typeof real === 'string' && real) return real.trim();
   const fwd = req.headers?.['x-forwarded-for'];
   if (typeof fwd === 'string' && fwd.length > 0) return fwd.split(',')[0].trim();
   return req.socket?.remoteAddress || '';

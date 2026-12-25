@@ -1,30 +1,16 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 type AnySchemaClient = SupabaseClient<any, any, any>;
 
-let publicClient: AnySchemaClient | null = null;
-const schemaClients: Record<string, AnySchemaClient> = {};
+let client: AnySchemaClient | null = null;
 
+/** One shared login for the whole app. Pass a company's schema to read its tables. */
 export function getSupabaseClient(schema?: string): AnySchemaClient {
-  const url = import.meta.env.VITE_SUPABASE_URL ?? '';
-  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY ?? '';
-
-  if (!url || !anonKey) {
-    throw new Error(
-      'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY. Check your .env file.',
-    );
+  if (!client) {
+    const url = import.meta.env.VITE_SUPABASE_URL ?? '';
+    const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY ?? '';
+    if (!url || !anonKey) throw new Error('Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY. Check your .env file.');
+    client = createClient(url, anonKey);
   }
-
-  if (!schema) {
-    if (publicClient) return publicClient;
-    publicClient = createClient(url, anonKey);
-    return publicClient;
-  }
-
-  if (schemaClients[schema]) return schemaClients[schema];
-
-  schemaClients[schema] = createClient(url, anonKey, {
-    db: { schema },
-  });
-  return schemaClients[schema];
+  return schema ? (client.schema(schema) as unknown as AnySchemaClient) : client;
 }

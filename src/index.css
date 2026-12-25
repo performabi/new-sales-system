@@ -880,3 +880,11 @@ a:hover { color: var(--primary-hover); }
 .theme-dark .btn-danger:hover {
   background: #e67070;
 }
+
+/* Printing from the browser prints only the receipt */
+@media print {
+  @page { size: 80mm auto; margin: 0; }
+  body:has(#receipt-content) * { visibility: hidden; }
+  body:has(#receipt-content) #receipt-content, body:has(#receipt-content) #receipt-content * { visibility: visible; }
+  body:has(#receipt-content) #receipt-content { position: fixed; left: 0; top: 0; }
+}

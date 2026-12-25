@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
 import { useAuthStore } from '../../store/authStore';
-import { getSupabaseClient } from '../../lib/supabaseClient';
 import { apiFetch } from '../../lib/api';
 
 export default function AdminSettings() {
@@ -22,12 +21,8 @@ export default function AdminSettings() {
   useEffect(() => {
     if (!superUser) return;
     (async () => {
-      const { data } = await getSupabaseClient()
-        .from('super_users')
-        .select('pin_hash')
-        .eq('super_user_id', superUser.super_user_id)
-        .single();
-      setPinIsSet(!!data?.pin_hash);
+      const res = await apiFetch('/api/admin/settings/me');
+      if (res.ok) setPinIsSet((await res.json()).pin_is_set);
     })();
   }, [superUser]);
 
@@ -36,14 +31,12 @@ export default function AdminSettings() {
     setSaveMsg(null);
     if (!fullName.trim()) return;
     setSaving(true);
-    const supabase = getSupabaseClient();
-    const { error } = await supabase
-      .from('super_users')
-      .update({ full_name: fullName.trim() })
-      .eq('super_user_id', superUser?.super_user_id);
+    const res = await apiFetch('/api/admin/settings/me', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ full_name: fullName.trim() }),
+    });
     setSaving(false);
-    if (error) {
-      setSaveMsg('Error: ' + error.message);
+    if (!res.ok) {
+      setSaveMsg('Error: ' + ((await res.json().catch(() => null))?.error || 'request failed'));
     } else {
       setSaveMsg('Name updated');
       useAuthStore.getState().setSuperUser(
@@ -55,7 +48,7 @@ export default function AdminSettings() {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwMsg(null);
-    if (newPw.length < 6) { setPwMsg('Minimum 6 characters'); return; }
+    if (newPw.length < 8) { setPwMsg('Minimum 8 characters'); return; }
     if (newPw !== confirmPw) { setPwMsg('Passwords do not match'); return; }
     setChangingPw(true);
     try {
@@ -80,14 +73,14 @@ export default function AdminSettings() {
   };
 
   const generatePin = () => {
-    const digits = Array.from({ length: 6 }, () => Math.floor(Math.random() * 10)).join('');
+    const digits = Array.from(crypto.getRandomValues(new Uint32Array(8)), (n) => n % 10).join('');
     setPin(digits);
   };
 
   const handleChangePin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinMsg(null);
-    if (!/^\d{4,8}$/.test(pin)) { setPinMsg('PIN must be 4-8 digits'); return; }
+    if (!/^\d{6,8}$/.test(pin)) { setPinMsg('PIN must be 6-8 digits'); return; }
     setChangingPin(true);
     try {
       const res = await apiFetch('/api/admin/settings/change-pin', {
@@ -204,7 +197,7 @@ export default function AdminSettings() {
       <div className="card" style={{ marginTop: '24px' }}>
         <h3 style={{ marginBottom: '16px' }}>Terminal PIN</h3>
         <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '16px' }}>
-          Use this PIN to access the POS terminal. Must be 4-8 digits.
+          Use this PIN to access the POS terminal. Must be 6-8 digits.
         </p>
         <p style={{ fontSize: '0.85rem', marginBottom: '12px' }}>
           Status: {pinIsSet ? <span style={{ color: '#088f8f' }}>Set</span> : <span style={{ color: '#ef4444' }}>Not set</span>}
@@ -221,7 +214,7 @@ export default function AdminSettings() {
                 maxLength={8}
                 value={pin}
                 onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                placeholder="Enter 4-8 digit PIN"
+                placeholder="Enter 6-8 digit PIN"
                 style={{ flex: 1, maxWidth: '200px' }}
               />
               <button type="button" className="btn" onClick={generatePin} style={{ fontSize: '0.85rem' }}>
@@ -239,7 +232,7 @@ export default function AdminSettings() {
               {pinMsg.startsWith('Error') ? '\u274C ' : '\u2705 '}{pinMsg}
             </p>
           )}
-          <button type="submit" className="btn btn-primary" disabled={changingPin || pin.length < 4}>
+          <button type="submit" className="btn btn-primary" disabled={changingPin || pin.length < 6}>
             {changingPin ? 'Saving...' : 'Set PIN'}
           </button>
         </form>

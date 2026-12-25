@@ -1,210 +1,128 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
-import { useDevices } from '../../devices/useDevices';
-import { deviceManager } from '../../devices/DeviceManager';
-import { normalizeDeviceConfig, type DeviceConfig } from '../../devices/interfaces';
+import { apiFetch } from '../../lib/api';
+import Modal from '../../components/UI/Modal';
+import type { DeviceConfig, DeviceKind, DeviceProfile } from '../../devices/interfaces';
+
+interface Till { device_id: string; store_id: string; name: string; app_version: string | null; pending_count: number; last_seen_at: string | null; last_sync_at: string | null; revoked_at: string | null }
+const KINDS: Array<{ kind: DeviceKind; label: string; help: string }> = [
+  { kind: 'scale', label: 'Weighing scale', help: 'Weights appear on the till as soon as the scale is steady.' },
+  { kind: 'printer', label: 'Receipt printer', help: 'USB, serial or network. The till asks which when you set it up.' },
+  { kind: 'drawer', label: 'Cash drawer', help: 'Opens after each cash sale.' },
+  { kind: 'scanner', label: 'Barcode scanner', help: 'Works as soon as it is plugged in.' },
+];
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Never');
 
 export default function DeviceSettings() {
-  const { stores, fetchStores } = useAppStore();
-  const { deviceConfig, deviceConfigStoreId, fetchDeviceConfig, updateDeviceConfig } = useAppStore();
-  const { state, syncStatus } = useDevices();
-
-  const [selectedStoreId, setSelectedStoreId] = useState<string>('');
-  const [config, setConfig] = useState<DeviceConfig>(normalizeDeviceConfig(null));
+  const { stores, fetchStores, fetchDeviceConfig, updateDeviceConfig, deviceConfig, deviceConfigStoreId, addToast } = useAppStore();
+  const [chosen, setChosen] = useState('');
+  const storeId = chosen || stores[0]?.store_id || '';
+  const [draft, setDraft] = useState<{ storeId: string; config: DeviceConfig } | null>(null);
+  const [profiles, setProfiles] = useState<DeviceProfile[]>([]);
+  const [tills, setTills] = useState<Till[]>([]);
+  const [adding, setAdding] = useState<{ name: string; code?: string; error?: string } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [rawDebug, setRawDebug] = useState<string>('');
-  const [debugActive, setDebugActive] = useState(false);
-  const debugTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const isMounted = useRef(true);
 
+  const loadTills = useCallback(async () => { const r = await apiFetch('/api/tills'); if (r.ok) setTills(await r.json()); }, []);
   useEffect(() => {
-    fetchStores();
-  }, [fetchStores]);
+    void fetchStores();
+    void loadTills();
+    void apiFetch('/api/device-profiles').then(async (r) => { if (r.ok) setProfiles(await r.json()); });
+  }, [fetchStores, loadTills]);
+  useEffect(() => { if (storeId) void fetchDeviceConfig(storeId); }, [storeId, fetchDeviceConfig]);
 
-  useEffect(() => {
-    syncStatus();
-  }, [syncStatus]);
+  const config = draft?.storeId === storeId ? draft.config : deviceConfigStoreId === storeId ? deviceConfig : null;
+  const change = (kind: DeviceKind, patch: object) => { if (config) setDraft({ storeId, config: { ...config, [kind]: { ...config[kind], ...patch } } }); };
 
-  useEffect(() => {
-    if (stores.length > 0 && !selectedStoreId && isMounted.current) {
-      setSelectedStoreId(stores[0].store_id);
-    }
-  }, [stores, selectedStoreId, isMounted]);
-
-  useEffect(() => {
-    if (isMounted.current && selectedStoreId) {
-      fetchDeviceConfig(selectedStoreId);
-    }
-  }, [selectedStoreId, fetchDeviceConfig, isMounted]);
-
-  useEffect(() => {
-    if (isMounted.current && deviceConfig && deviceConfigStoreId === selectedStoreId) {
-      const normalized = normalizeDeviceConfig(deviceConfig);
-      setConfig(normalized);
-      deviceManager.applyConfig(normalized);
-    }
-  }, [deviceConfig, deviceConfigStoreId, selectedStoreId]);
-
-  useEffect(() => () => {
-    isMounted.current = false;
-    if (debugTimer.current) clearInterval(debugTimer.current);
-  }, []);
-
-  const handleSave = async () => {
-    if (!selectedStoreId) return;
+  const save = async () => {
+    if (!config) return;
     setSaving(true);
-    await updateDeviceConfig(selectedStoreId, config);
+    const r: any = await updateDeviceConfig(storeId, config);
     setSaving(false);
+    if (r?.error) addToast('error', r.error); else setDraft(null);
   };
 
-  const startScaleDebug = async () => {
-    setDebugActive(true);
-    setRawDebug('Listening on scale serial port… connect in the chooser.');
-    try {
-      const scale = deviceManager.getScale();
-      await scale.connect();
-      if (debugTimer.current) clearInterval(debugTimer.current);
-      debugTimer.current = setInterval(async () => {
-        const w = await scale.readWeight();
-        if (w !== null) setRawDebug(`parsed: ${w.toFixed(3)} kg`);
-      }, 800);
-    } catch (err) {
-      setRawDebug(`error: ${(err as Error).message}`);
-      setDebugActive(false);
-    }
+  const getCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const r = await apiFetch('/api/tills/pair-code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ store_id: storeId, name: adding!.name }) });
+    const j = await r.json();
+    setAdding({ name: adding!.name, code: r.ok ? j.code : undefined, error: r.ok ? undefined : j.error });
   };
 
+  const disconnect = async (t: Till) => {
+    if (!window.confirm(`Disconnect ${t.name}? It will stop working until it is set up again.${t.pending_count ? `\n\nIt last reported ${t.pending_count} sales not yet sent. Those will not arrive.` : ''}`)) return;
+    const r = await apiFetch(`/api/tills/${t.device_id}/revoke`, { method: 'POST' });
+    if (!r.ok) addToast('error', 'Could not disconnect the till');
+    void loadTills();
+  };
+
+  const here = tills.filter((t) => t.store_id === storeId && !t.revoked_at);
   return (
     <div className="page-content">
       <div className="page-header">
-        <h1>Device Settings</h1>
-        <p style={{ color: 'var(--text-muted)' }}>
-          Configure the hardware connected to this store's POS terminal: weighing scale, receipt printer, and cash drawer.
+        <div><h1>Tills and Devices</h1><p style={{ color: 'var(--text-muted)' }}>Set up the tills in each store and choose what is plugged into them.</p></div>
+      </div>
+      <div className="form-group" style={{ maxWidth: '360px' }}>
+        <label className="form-label" htmlFor="device-store">Store</label>
+        <select id="device-store" className="form-input" value={storeId} onChange={(e) => setChosen(e.target.value)}>
+          {stores.map((s) => <option key={s.store_id} value={s.store_id}>{s.name}</option>)}
+        </select>
+      </div>
+
+      <section className="card" style={{ padding: '24px', marginBottom: '20px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+          <h2 style={{ fontSize: '1.1rem' }}>Installed tills</h2>
+          <button className="btn btn-primary" disabled={!storeId} onClick={() => setAdding({ name: `Till ${here.length + 1}` })}>Add Till</button>
+        </div>
+        {here.length === 0 ? <p style={{ color: 'var(--text-muted)' }}>No installed tills in this store yet. Install the till app on the shop's PC, then press Add Till for its code.</p> : (
+          <div style={{ overflowX: 'auto' }}><table className="data-table">
+            <thead><tr><th>Till</th><th>Last seen</th><th>Last sent sales</th><th>Waiting</th><th>Version</th><th /></tr></thead>
+            <tbody>{here.map((t) => (
+              <tr key={t.device_id}><td>{t.name}</td><td>{when(t.last_seen_at)}</td><td>{when(t.last_sync_at)}</td><td>{t.pending_count}</td><td>{t.app_version || '—'}</td>
+                <td><button className="btn btn-sm btn-danger" onClick={() => disconnect(t)}>Disconnect</button></td></tr>
+            ))}</tbody></table></div>
+        )}
+      </section>
+
+      <section className="card" style={{ padding: '24px' }}>
+        <h2 style={{ fontSize: '1.1rem', marginBottom: '16px' }}>Devices in this store</h2>
+        {!config ? <div className="spinner" /> : KINDS.map(({ kind, label, help }) => (
+          <div key={kind} style={{ display: 'grid', gridTemplateColumns: 'minmax(160px, 1fr) minmax(220px, 2fr)', gap: '12px', alignItems: 'start', padding: '14px 0', borderTop: '1px solid var(--border-light)' }}>
+            <label style={{ display: 'flex', gap: '10px', alignItems: 'center', fontWeight: 600 }}>
+              <input type="checkbox" checked={config[kind].enabled} onChange={(e) => change(kind, { enabled: e.target.checked })} />{label}
+            </label>
+            <div>
+              <select aria-label={`${label} model`} className="form-input" value={config[kind].profile_id} disabled={!config[kind].enabled} onChange={(e) => change(kind, { profile_id: e.target.value })}>
+                {profiles.filter((p) => p.kind === kind).map((p) => <option key={p.profile_id} value={p.profile_id}>{p.name}</option>)}
+              </select>
+              <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '6px' }}>{help}</p>
+            </div>
+          </div>
+        ))}
+        <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', padding: '14px 0', borderTop: '1px solid var(--border-light)' }}>
+          Card machine: take the payment on the machine, then confirm it on the till. The two are not linked. Is your model missing from a list? Ask Performa BI to add it.
         </p>
-      </div>
+        <button className="btn btn-primary" onClick={save} disabled={saving || !draft || draft.storeId !== storeId}>{saving ? 'Saving…' : 'Save Devices'}</button>
+      </section>
 
-      <div className="card" style={{ maxWidth: '720px', padding: '24px', marginBottom: '20px' }}>
-        <div className="form-group">
-          <label className="form-label">Store</label>
-          <select className="form-input" value={selectedStoreId} onChange={(e) => setSelectedStoreId(e.target.value)}>
-            {stores.map((s) => (
-              <option key={s.store_id} value={s.store_id}>{s.name}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <div className="card" style={{ maxWidth: '720px', padding: '24px', marginBottom: '20px' }}>
-        <h2 style={{ fontSize: '1rem', marginBottom: '12px' }}>Connection Status</h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
-          <div style={{ border: '1px solid var(--border-medium)', borderRadius: '8px', padding: '12px' }}>
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Scale</div>
-            <div style={{ fontWeight: 700, color: state.scaleConnected ? 'var(--accent)' : 'var(--text-muted)' }}>
-              {state.scaleConnected ? '● Connected' : '○ Not connected'}
+      {adding && (
+        <Modal isOpen onClose={() => { setAdding(null); void loadTills(); }} title="Add Till">
+          {adding.code ? (
+            <div style={{ textAlign: 'center' }}>
+              <p>Type this code on the new till. It works once and lasts 15 minutes.</p>
+              <div style={{ fontSize: '2.2rem', fontFamily: 'monospace', fontWeight: 700, letterSpacing: '3px', margin: '20px 0' }}>{adding.code}</div>
+              <button className="btn btn-primary" onClick={() => { setAdding(null); void loadTills(); }}>Done</button>
             </div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {state.scaleIsSimulator ? 'simulator' : 'hardware'} · {state.serialSupported ? 'Web Serial OK' : 'Web Serial unavailable'}
-            </div>
-          </div>
-          <div style={{ border: '1px solid var(--border-medium)', borderRadius: '8px', padding: '12px' }}>
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Printer</div>
-            <div style={{ fontWeight: 700, color: state.printerConnected ? 'var(--accent)' : 'var(--text-muted)' }}>
-              {state.printerConnected ? '● Connected' : '○ Not connected'}
-            </div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {state.printerIsSimulator ? 'simulator' : 'hardware'} · {state.usbSupported ? 'Web USB OK' : 'Web USB unavailable'}
-            </div>
-          </div>
-          <div style={{ border: '1px solid var(--border-medium)', borderRadius: '8px', padding: '12px' }}>
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Cash Drawer</div>
-            <div style={{ fontWeight: 700, color: state.drawerConnected ? 'var(--accent)' : 'var(--text-muted)' }}>
-              {state.drawerConnected ? '● Open' : '○ Closed'}
-            </div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {state.drawerIsSimulator ? 'simulator' : 'hardware'}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="card" style={{ maxWidth: '720px', padding: '24px' }}>
-        <h2 style={{ fontSize: '1rem', marginBottom: '12px' }}>Configuration</h2>
-
-        <div className="form-group">
-          <label className="form-label">Scale (Web Serial)</label>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <select className="form-input" style={{ flex: 1 }} value={config.scale.protocol}
-              onChange={(e) => setConfig({ ...config, scale: { ...config.scale, protocol: e.target.value as 'ascii' | 'bare' | 'custom' } })}>
-              <option value="ascii">Continuous ASCII (e.g. ST,GS,+ 0.000kg)</option>
-              <option value="bare">Bare float (e.g. 0.123)</option>
-              <option value="custom">Custom regex</option>
-            </select>
-            <select className="form-input" style={{ width: '110px' }} value={config.scale.baud}
-              onChange={(e) => setConfig({ ...config, scale: { ...config.scale, baud: Number(e.target.value) } })}>
-              {[9600, 19200, 38400, 57600, 115200].map((b) => <option key={b} value={b}>{b}</option>)}
-            </select>
-          </div>
-          {config.scale.protocol === 'custom' && (
-            <input className="form-input" style={{ marginTop: '8px' }} placeholder="regex with capture group 1 = weight"
-              value={config.scale.customRegex ?? ''}
-              onChange={(e) => setConfig({ ...config, scale: { ...config.scale, customRegex: e.target.value } })} />
+          ) : (
+            <form onSubmit={getCode}>
+              <label className="form-label" htmlFor="till-name">Name for this till</label>
+              <input id="till-name" style={{ width: '100%' }} className="form-input" autoFocus maxLength={60} value={adding.name} onChange={(e) => setAdding({ name: e.target.value })} />
+              {adding.error && <p role="alert" style={{ color: 'var(--error)', marginTop: '8px' }}>{adding.error}</p>}
+              <button className="btn btn-primary" style={{ marginTop: '16px' }} disabled={!adding.name.trim()}>Get Code</button>
+            </form>
           )}
-        </div>
-
-        <div className="form-group">
-          <label className="form-label">Receipt Printer</label>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <select className="form-input" style={{ width: '140px' }} value={config.printer.transport}
-              onChange={(e) => setConfig({ ...config, printer: { ...config.printer, transport: e.target.value as 'usb' | 'serial' } })}>
-              <option value="usb">Web USB</option>
-              <option value="serial">Web Serial</option>
-            </select>
-            <input className="form-input" style={{ flex: 1 }} placeholder="Model (e.g. Epson TM-T20)"
-              value={config.printer.model}
-              onChange={(e) => setConfig({ ...config, printer: { ...config.printer, model: e.target.value } })} />
-            <input className="form-input" style={{ width: '120px' }} placeholder="USB VID (hex)"
-              value={config.printer.vendorId ? `0x${config.printer.vendorId.toString(16)}` : ''}
-              onChange={(e) => setConfig({ ...config, printer: { ...config.printer, vendorId: parseInt(e.target.value.replace(/^0x/, ''), 16) || undefined } })} />
-            <input className="form-input" style={{ width: '120px' }} placeholder="USB PID (hex)"
-              value={config.printer.productId ? `0x${config.printer.productId.toString(16)}` : ''}
-              onChange={(e) => setConfig({ ...config, printer: { ...config.printer, productId: parseInt(e.target.value.replace(/^0x/, ''), 16) || undefined } })} />
-          </div>
-        </div>
-
-        <div className="form-group">
-          <label className="form-label">Cash Drawer</label>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <select className="form-input" style={{ width: '180px' }} value={config.drawer.mode}
-              onChange={(e) => setConfig({ ...config, drawer: { ...config.drawer, mode: e.target.value as 'chained' | 'standalone' } })}>
-              <option value="chained">Chained (via printer)</option>
-              <option value="standalone">Standalone (own serial)</option>
-            </select>
-            {config.drawer.mode === 'standalone' && (
-              <input className="form-input" style={{ flex: 1 }} placeholder="Serial port / device"
-                value={config.drawer.port ?? ''}
-                onChange={(e) => setConfig({ ...config, drawer: { ...config.drawer, port: e.target.value } })} />
-            )}
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-          <button className="btn btn-primary" onClick={handleSave} disabled={saving || !selectedStoreId}>
-            {saving ? 'Saving…' : 'Save Device Settings'}
-          </button>
-          <button className="btn btn-ghost" onClick={() => setConfig(normalizeDeviceConfig(null))}>Reset to Defaults</button>
-        </div>
-      </div>
-
-      <div className="card" style={{ maxWidth: '720px', padding: '24px', marginTop: '20px' }}>
-        <h2 style={{ fontSize: '1rem', marginBottom: '12px' }}>Scale Debug</h2>
-        <pre style={{
-          background: 'rgba(0,0,0,0.3)', padding: '12px', borderRadius: '8px',
-          fontSize: '0.85rem', fontFamily: 'monospace', whiteSpace: 'pre-wrap', minHeight: '48px',
-        }}>{rawDebug || 'Not listening. Click Start Debug to open the serial chooser.'}</pre>
-        <button className="btn btn-ghost" style={{ marginTop: '8px' }} onClick={startScaleDebug} disabled={debugActive}>
-          {debugActive ? 'Listening…' : 'Start Scale Debug'}
-        </button>
-      </div>
+        </Modal>
+      )}
     </div>
   );
 }

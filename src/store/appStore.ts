@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import type { Store, UserProfile, InventoryItem, Toast, PluCategory, Plu, Supplier, PurchaseOrder, ItemSizing, SupplierProductWithPlu, SuggestedPO, LoyaltyCard, CurrencyConfig, LoyaltyNotification, DeviceConfig } from '../types';
 import { getSupabaseClient } from '../lib/supabaseClient';
 import { useAuthStore } from './authStore';
+import { apiFetch } from '../lib/api';
 
 function getActiveSchema(): string | undefined {
   const auth = useAuthStore.getState();
@@ -14,17 +15,8 @@ function getClient() {
   return getSupabaseClient(schema);
 }
 
-function apiFetch(path: string, options?: RequestInit) {
-  const schema = getActiveSchema();
-  const separator = path.includes('?') ? '&' : '?';
-  const url = schema ? `${path}${separator}tenant_schema=${encodeURIComponent(schema)}` : path;
-  const headers = new Headers(options?.headers);
-  const token = useAuthStore.getState().session?.access_token;
-  if (token) headers.set('Authorization', `Bearer ${token}`);
-  const posToken = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('pos_token') : null;
-  if (posToken) headers.set('X-POS-Token', posToken);
-  return fetch(url, { ...options, headers });
-}
+/** At a terminal there may be no head office login, so read through the API. */
+const atTerminal = () => !!sessionStorage.getItem('pos_token') && !useAuthStore.getState().session;
 
 export interface LogEntry {
   id: string;
@@ -213,7 +205,7 @@ interface AppState {
   saleTransactionsLoading: boolean;
   fetchSaleTransactions: (storeId: string, date?: string) => Promise<void>;
   createSale: (data: any) => Promise<{ error: string | null; transaction?: any }>;
-  voidSale: (transactionId: string) => Promise<{ error: string | null }>;
+  voidSale: (transactionId: string, pin?: string) => Promise<{ error: string | null; needManagerPin?: boolean }>;
 }
 
 
@@ -235,6 +227,8 @@ export interface BasketTab {
   staffUserId: string;
   staffName: string;
   staffPin: string | null;
+  /** Sent with the sale, so a repeat is recognised */
+  saleId: string;
   items: BasketItem[];
   discount: number;
   loyaltyCardId: string | null;
@@ -399,7 +393,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const supabase = getClient();
       const { data, error } = await supabase
         .from('users')
-        .select('*, stores!assigned_store_id(name)')
+        .select('user_id, email, username, full_name, role, is_active, requires_password_change, assigned_store_id, created_at, created_by, stores!assigned_store_id(name)')
         .order('full_name');
       if (error) throw error;
       const mapped = (data ?? []).map((u: any) => ({
@@ -637,6 +631,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   fetchPluCategories: async () => {
     set({ pluCategoriesLoading: true });
     try {
+      if (atTerminal()) {
+        const res = await apiFetch('/api/plu_categories');
+        if (!res.ok) throw new Error('Failed to load categories');
+        set({ pluCategories: await res.json() });
+        return;
+      }
       const supabase = getClient();
       const { data, error } = await supabase
         .from('plu_categories')
@@ -765,12 +765,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   fetchPlus: async () => {
     set({ plusLoading: true });
     try {
-      const supabase = getClient();
-      const { data, error } = await supabase
-        .from('plu')
-        .select('*, plu_categories(name)')
-        .order('plu_number');
-      if (error) throw error;
+      const res = await apiFetch('/api/plu');
+      if (!res.ok) throw new Error('Failed to load products');
+      const data = await res.json();
       const mapped = (data ?? []).map((item: any) => ({
         ...item,
         category_name: item.plu_categories?.name ?? null,
@@ -992,21 +989,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   // ---------- PLU Scheduled Changes ----------
   applyDueScheduledChanges: async () => {
     try {
-      const res = await apiFetch('/api/plu_scheduled_changes/due');
-      if (!res.ok) return;
-      const due = await res.json() as { id: string; plu_id: string; payload: Record<string, unknown> }[];
-      if (!due.length) return;
-      for (const sc of due) {
-        const { error } = await get().updatePlu(sc.plu_id, sc.payload);
-        if (!error) {
-          // Mark applied
-          await apiFetch(`/api/plu_scheduled_changes/${sc.id}/applied`, { method: 'PUT' });
-          get().addToast('success', `Scheduled PLU change applied ✔`);
-        }
+      const res = await apiFetch('/api/plu_scheduled_changes/apply', { method: 'POST' });
+      if (res.ok && (await res.json()).applied > 0) {
+        get().addToast('success', 'Scheduled price changes are now live');
+        await get().fetchPlus();
       }
-    } catch {
-      // Network errors expected during server restart — retry next interval
-    }
+    } catch { /* offline: tried again next minute */ }
   },
 
   // ---------- Suppliers ----------
@@ -1311,9 +1299,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   fetchClockStatus: async (userId, pin?) => {
     set({ clockStatusLoading: true });
     try {
-      let url = `/api/pos/clock-status?user_id=${encodeURIComponent(userId)}`;
-      if (pin) url += `&pin=${encodeURIComponent(pin)}`;
-      const res = await apiFetch(url);
+      const res = await apiFetch(`/api/pos/clock-status?user_id=${encodeURIComponent(userId)}`, { headers: pin ? { 'X-Staff-Pin': pin } : {} });
       if (!res.ok) throw new Error('Failed to fetch clock status');
       const data = await res.json();
       set({ clockStatus: data });
@@ -1509,8 +1495,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ store_id: storeId, config }),
       });
-      if (!res.ok) return { error: 'Failed to save device settings' };
-      set({ deviceConfig: config, deviceConfigStoreId: storeId });
+      if (!res.ok) return { error: (await res.json().catch(() => null))?.error || 'Failed to save device settings' };
+      await get().fetchDeviceConfig(storeId);
       get().addToast('success', 'Device settings saved');
       return { success: true };
     } catch (err) {
@@ -1694,6 +1680,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       staffUserId,
       staffName,
       staffPin,
+      saleId: crypto.randomUUID(),
       items: [],
       discount: 0,
       loyaltyCardId: null as string | null,
@@ -1722,7 +1709,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const qty = item.quantity ?? 1;
     const existing = tab.items.find((i: any) => i.plu_id === item.plu_id);
     if (existing) {
-      existing.quantity += qty;
+      existing.quantity = Math.round((existing.quantity + qty) * 1000) / 1000;
     } else {
       tab.items.push({ ...item, quantity: qty });
     }
@@ -1733,7 +1720,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const tab = state.basketTabs.find((t) => t.tabId === state.activeTabId);
     if (!tab) return state;
     const item = tab.items.find((i: any) => i.plu_id === pluId);
-    if (item) item.quantity = Math.max(0, qty);
+    if (item) item.quantity = Math.max(0, Math.round(qty * 1000) / 1000);
     tab.items = tab.items.filter((i: any) => i.quantity > 0);
     return { basketTabs: [...state.basketTabs] };
   }),
@@ -1789,22 +1776,21 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       const data = await res.json();
       if (!res.ok) return { error: data.error || 'Failed to create sale' };
-      await get().fetchSaleTransactions(payload.store_id);
       return { error: null, transaction: data.transaction };
     } catch {
-      return { error: 'Network error' };
+      return { error: 'No connection. The basket is safe: press Confirm again when the internet is back.' };
     }
   },
 
-  voidSale: async (transactionId) => {
+  voidSale: async (transactionId, pin) => {
     try {
       const res = await apiFetch('/api/sales/void', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transaction_id: transactionId }),
+        body: JSON.stringify({ transaction_id: transactionId, pin }),
       });
       const data = await res.json();
-      if (!res.ok) return { error: data.error || 'Failed to void' };
+      if (!res.ok) return { error: data.error || 'Failed to void', needManagerPin: !!data.need_manager_pin };
       return { error: null };
     } catch {
       return { error: 'Network error' };

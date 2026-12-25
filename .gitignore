@@ -4,6 +4,7 @@ node_modules/
 /.vercel/
 .env
 .env*
+!.env.example
 .vscode/
 .DS_Store
 npm-debug.log
@@ -11,3 +12,4 @@ yarn-debug.log
 yarn-error.log
 
 .vercel
+_backup_before_*.zip

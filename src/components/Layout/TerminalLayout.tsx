@@ -4,6 +4,8 @@ import ToastContainer from '../UI/ToastContainer';
 import { useThemeStore } from '../../store/themeStore';
 import { useAuthStore } from '../../store/authStore';
 import { buildPosUrl, clearPosSession, slugify } from '../../lib/posUrl';
+import TillStatusBar from '../Pos/TillStatusBar';
+import { desktop } from '../../devices/desktop';
 import './TerminalLayout.css';
 
 const NAV_ITEMS = [
@@ -13,6 +15,7 @@ const NAV_ITEMS = [
   { path: '/pos/clock',      icon: '⏰', label: 'Clock' },
   { path: '/pos/checklists', icon: '✅', label: 'Checklists' },
   { path: '/pos/goods-in',   icon: '🚚', label: 'Goods In' },
+  { path: '/pos/devices',    icon: '🖨️', label: 'Devices' },
 ];
 
 function getPosStoreId() {
@@ -133,13 +136,14 @@ export default function TerminalLayout() {
 
   return (
     <div className="terminal-layout">
+      <TillStatusBar />
       <header className="terminal-header">
         <div className="terminal-header-left">
           <span className="terminal-brand">🏪 {storeName}</span>
           {slug && <span style={{ marginLeft: '8px', fontSize: '0.7rem', opacity: 0.7 }}>{slug} · {storeRefDisplay}</span>}
         </div>
         <div className="terminal-header-right">
-          <button
+          {!desktop && <button
             className="btn btn-ghost"
             style={{ fontSize: '0.75rem', padding: '4px 10px' }}
             onClick={() => {
@@ -148,11 +152,11 @@ export default function TerminalLayout() {
             }}
           >
             Change Store
-          </button>
+          </button>}
         </div>
       </header>
 
-      <main className="terminal-content">
+      <main className={`terminal-content${isTillPage ? ' terminal-content-till' : ''}`}>
         <Outlet />
       </main>
 

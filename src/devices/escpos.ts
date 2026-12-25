@@ -1,119 +1,94 @@
+// Receipt layout and ESC/POS bytes. Shared by the browser till and the installed till.
 import type { ReceiptLine } from './interfaces';
 
-export const esc = {
-  init: () => new Uint8Array([0x1b, 0x40]),
-  bold: (on: boolean) => new Uint8Array([0x1b, 0x45, on ? 1 : 0]),
-  double: (on: boolean) => new Uint8Array([0x1d, 0x21, on ? 0x11 : 0x00]),
-  align: (n: 0 | 1 | 2) => new Uint8Array([0x1b, 0x61, n]),
-  feed: (n: number) => new Uint8Array([0x1b, 0x64, n]),
-  lineFeed: () => new Uint8Array([0x0a]),
-  cut: () => new Uint8Array([0x1d, 0x56, 0x00]),
-  kickDrawer: () => new Uint8Array([0x1b, 0x70, 0x00, 0x19, 0xfa]),
-  text: (s: string) => {
-    const bytes = new TextEncoder().encode(s);
-    const out = new Uint8Array(bytes.length + 1);
-    out.set(bytes, 0);
-    out[bytes.length] = 0x0a;
-    return out;
-  },
+// Code page 858: the printer's own numbers for characters outside plain ASCII
+const CP858: Record<string, number> = {
+  '£': 0x9c, '€': 0xd5, 'é': 0x82, 'è': 0x8a, 'ê': 0x88, 'à': 0x85, 'â': 0x83, 'ä': 0x84, 'á': 0xa0, 'ç': 0x87, 'í': 0xa1,
+  'ñ': 0xa4, 'ó': 0xa2, 'ö': 0x94, 'ô': 0x93, 'ú': 0xa3, 'ü': 0x81, 'É': 0x90, 'ã': 0xc6, 'õ': 0xe4, '½': 0xab, '¼': 0xac, '°': 0xf8,
 };
+const PLAIN: Record<string, string> = { '×': 'x', '–': '-', '—': '-', '‘': "'", '’': "'", '“': '"', '”': '"', '…': '...', '•': '*' };
 
-function concat(parts: Uint8Array[]): Uint8Array {
-  const total = parts.reduce((n, p) => n + p.length, 0);
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.length;
+function encode(text: string): number[] {
+  const out: number[] = [];
+  for (const ch of text.normalize('NFC')) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0x20 && code < 0x7f) out.push(code);
+    else if (CP858[ch]) out.push(CP858[ch]);
+    else for (const c of PLAIN[ch] ?? ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '')) out.push(c.charCodeAt(0) >= 0x20 && c.charCodeAt(0) < 0x7f ? c.charCodeAt(0) : 0x3f);
   }
   return out;
 }
 
-export function lineBytes(line: ReceiptLine): Uint8Array {
-  const parts: Uint8Array[] = [];
-  switch (line.type) {
-    case 'header':
-      parts.push(esc.align(1), esc.bold(true), esc.double(true), esc.text(line.text), esc.double(false), esc.bold(false));
-      break;
-    case 'item':
-      parts.push(esc.align(0), esc.text(`${line.text}${line.value ? `   ${line.value}` : ''}`));
-      break;
-    case 'discount':
-      parts.push(esc.align(0), esc.text(`${line.text}${line.value ? `   ${line.value}` : ''}`));
-      break;
-    case 'total':
-      parts.push(esc.align(0), esc.bold(true), esc.text(`${line.text}${line.value ? `   ${line.value}` : ''}`), esc.bold(false));
-      break;
-    case 'payment':
-      parts.push(esc.align(1), esc.text(`${line.text}${line.value ? `   ${line.value}` : ''}`));
-      break;
-    case 'barcode':
-      parts.push(esc.align(1), esc.text(line.text));
-      break;
-    case 'footer':
-    default:
-      parts.push(esc.align(1), esc.text(line.text));
-      break;
+const wrap = (s: string, w: number): string[] => {
+  const lines: string[] = []; let cur = '';
+  for (let word of s.split(/\s+/)) {
+    while (word.length > w) { if (cur) { lines.push(cur); cur = ''; } lines.push(word.slice(0, w)); word = word.slice(w); }
+    if (!cur) cur = word; else if (cur.length + 1 + word.length <= w) cur += ` ${word}`; else { lines.push(cur); cur = word; }
   }
-  return concat(parts);
+  lines.push(cur);
+  return lines;
+};
+
+/** Text of one line, amounts pushed to the right edge. */
+export function layout(line: ReceiptLine, columns: number): string[] {
+  if (line.type === 'rule') return ['-'.repeat(columns)];
+  const text = line.text ?? '';
+  if (line.value === undefined) return wrap(text, line.type === 'title' ? Math.floor(columns / 2) : columns);
+  const rows = wrap(text, columns - line.value.length - 1);
+  rows[rows.length - 1] = rows[rows.length - 1].padEnd(columns - line.value.length) + line.value;
+  return rows;
 }
 
-/** Build a full receipt document (bytes) from a list of receipt lines. */
-export function buildReceipt(lines: ReceiptLine[]): Uint8Array {
-  const parts: Uint8Array[] = [esc.init(), esc.feed(1)];
-  for (const line of lines) parts.push(lineBytes(line));
-  parts.push(esc.feed(3), esc.cut());
-  return concat(parts);
+export function buildReceipt(lines: ReceiptLine[], columns = 48): Uint8Array {
+  const out: number[] = [0x1b, 0x40, 0x1b, 0x74, 19]; // reset, code page 858
+  for (const l of lines) {
+    const centred = l.type === 'title' || l.type === 'center';
+    out.push(0x1b, 0x61, centred ? 1 : 0, 0x1b, 0x45, l.type === 'title' || l.type === 'bold' ? 1 : 0, 0x1d, 0x21, l.type === 'title' ? 0x11 : 0);
+    for (const row of layout(l, columns)) out.push(...encode(row), 0x0a);
+  }
+  out.push(0x1b, 0x45, 0, 0x1d, 0x21, 0, 0x1b, 0x64, 4, 0x1d, 0x56, 0x00); // feed, cut
+  return Uint8Array.from(out);
 }
 
-/** ESC/POS bytes for kicking a chained cash drawer. */
-export function drawerKickBytes(): Uint8Array {
-  return esc.kickDrawer();
+export function drawerKickBytes(pin: 0 | 1 = 0): Uint8Array {
+  return Uint8Array.from([0x1b, 0x70, pin, 0x19, 0xfa]);
 }
 
+export interface ReceiptStore { name?: string; address?: string; postcode?: string; vat_number?: string }
+export interface ReceiptItem { plu_name?: string; quantity?: number; unit_price?: number; total_price?: number; vat_class?: string; vat_amount?: number }
 export interface ReceiptTx {
-  transaction_id?: string;
-  created_at?: string;
-  payment_method?: string;
-  payment_note?: string;
-  total_amount?: number;
-  discount_amount?: number;
-  cash_given?: number | null;
-  change_due?: number | null;
-  sale_items?: Array<{
-    plu_name?: string;
-    quantity?: number;
-    unit_price?: number;
-    total_price?: number;
-  }>;
+  transaction_id?: string; client_sale_id?: string; created_at?: string; payment_method?: string; payment_note?: string | null;
+  total_amount?: number; discount_amount?: number; vat_total?: number | null; cash_given?: number | null; change_due?: number | null; status?: string;
+  sale_items?: ReceiptItem[];
 }
 
-/** Build ReceiptLine[] from a persisted sales transaction (mirrors ReceiptModal layout). */
-export function buildReceiptLines(tx: ReceiptTx, storeName: string, currency: string, formatDate: (d: Date) => string, formatTime: (d: Date) => string): ReceiptLine[] {
-  const symbol = currency || '£';
-  const created = tx.created_at ? new Date(tx.created_at) : new Date();
-  const lines: ReceiptLine[] = [];
-  lines.push({ type: 'header', text: storeName });
-  lines.push({ type: 'footer', text: `TXN ${String(tx.transaction_id || '').slice(0, 8).toUpperCase()}` });
-  lines.push({ type: 'footer', text: `${formatDate(created)} ${formatTime(created)}` });
-  lines.push({ type: 'footer', text: '' });
-  for (const item of tx.sale_items || []) {
-    const amount = (item.total_price ?? (item.unit_price ?? 0) * (item.quantity ?? 0)).toFixed(2);
-    lines.push({ type: 'item', text: `${item.plu_name} x${item.quantity}`, value: `${symbol}${amount}` });
+const METHOD: Record<string, string> = { cash: 'Cash', card: 'Card', contactless: 'Contactless', transfer: 'Bank transfer', bank_transfer: 'Bank transfer' };
+
+/** The same number on the receipt, the till and at head office, online or not. */
+export const receiptNumber = (tx: ReceiptTx) => String(tx.client_sale_id || tx.transaction_id || '').slice(0, 8).toUpperCase();
+
+export function buildReceiptLines(tx: ReceiptTx, store: ReceiptStore, symbol = '£'): ReceiptLine[] {
+  const money = (n: unknown) => `${symbol}${Number(n ?? 0).toFixed(2)}`;
+  const at = tx.created_at ? new Date(tx.created_at) : new Date();
+  const lines: ReceiptLine[] = [{ type: 'title', text: store.name || 'Store' }];
+  if (store.address) lines.push({ type: 'center', text: [store.address, store.postcode].filter(Boolean).join(', ') });
+  if (store.vat_number) lines.push({ type: 'center', text: `VAT No. ${store.vat_number}` });
+  lines.push({ type: 'center', text: `${at.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} ${at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` });
+  lines.push({ type: 'center', text: `Receipt ${receiptNumber(tx)}` });
+  if (tx.status === 'void') lines.push({ type: 'title', text: 'VOID' });
+  lines.push({ type: 'rule' });
+  for (const i of tx.sale_items || []) {
+    const qty = Number(i.quantity ?? 0);
+    lines.push({ type: 'text', text: i.plu_name || 'Item', value: money(i.total_price ?? qty * Number(i.unit_price ?? 0)) });
+    if (!Number.isInteger(qty)) lines.push({ type: 'text', text: `  ${qty.toFixed(3)} kg @ ${money(i.unit_price)}/kg` });
+    else if (qty !== 1) lines.push({ type: 'text', text: `  ${qty} @ ${money(i.unit_price)}` });
   }
-  lines.push({ type: 'footer', text: '' });
-  if (Number(tx.discount_amount) > 0) {
-    lines.push({ type: 'discount', text: 'Discount', value: `-${symbol}${Number(tx.discount_amount).toFixed(2)}` });
-  }
-  lines.push({ type: 'total', text: 'TOTAL', value: `${symbol}${Number(tx.total_amount ?? 0).toFixed(2)}` });
-  lines.push({ type: 'footer', text: '' });
-  lines.push({ type: 'payment', text: `PAID BY ${String(tx.payment_method || '').toUpperCase()}` });
-  if (tx.payment_note) lines.push({ type: 'payment', text: tx.payment_note });
-  if (tx.cash_given != null) {
-    lines.push({ type: 'payment', text: `CASH GIVEN ${symbol}${Number(tx.cash_given).toFixed(2)}` });
-    lines.push({ type: 'payment', text: `CHANGE ${symbol}${Number(tx.change_due ?? 0).toFixed(2)}` });
-  }
-  lines.push({ type: 'footer', text: '' });
-  lines.push({ type: 'footer', text: 'Thank you for your custom!' });
+  lines.push({ type: 'rule' });
+  if (Number(tx.discount_amount) > 0) lines.push({ type: 'text', text: 'Cashback used', value: `-${money(tx.discount_amount)}` });
+  lines.push({ type: 'bold', text: 'TOTAL', value: money(tx.total_amount) });
+  lines.push({ type: 'text', text: METHOD[tx.payment_method || ''] || 'Paid', value: money(tx.cash_given ?? tx.total_amount) });
+  if (tx.cash_given != null) lines.push({ type: 'text', text: 'Change', value: money(tx.change_due) });
+  if (Number(tx.vat_total) > 0) lines.push({ type: 'text', text: 'Includes VAT at 20%', value: money(tx.vat_total) });
+  lines.push({ type: 'rule' }, { type: 'center', text: 'Thank you for your custom!' });
   return lines;
 }

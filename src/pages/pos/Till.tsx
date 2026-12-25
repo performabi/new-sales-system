@@ -3,8 +3,10 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useAppStore } from '../../store/appStore';
 import { apiFetch } from '../../lib/api';
 import { deviceManager } from '../../devices/DeviceManager';
-import { buildReceiptLines } from '../../devices/escpos';
-import { round2, qtyPriceTotal, moneySum } from '../../lib/math';
+import { buildReceiptLines, type ReceiptStore } from '../../devices/escpos';
+import LoyaltyPrompt from '../../components/Pos/LoyaltyPrompt';
+import { desktop } from '../../devices/desktop';
+import { round2, round3, basketTotals } from '../../lib/math';
 import { buildPosUrl } from '../../lib/posUrl';
 import CategoryBar from '../../components/Pos/CategoryBar';
 import PluGrid from '../../components/Pos/PluGrid';
@@ -25,6 +27,7 @@ const NAV_ITEMS = [
   { path: '/pos/clock',      icon: '⏰', label: 'Clock' },
   { path: '/pos/checklists', icon: '✅', label: 'Checklists' },
   { path: '/pos/goods-in',   icon: '🚚', label: 'Goods In' },
+  { path: '/pos/devices',    icon: '🖨️', label: 'Devices' },
 ];
 
 export default function Till() {
@@ -48,6 +51,7 @@ export default function Till() {
   const openNewBasket = useAppStore((s) => s.openNewBasket);
   const addToBasket = useAppStore((s) => s.addToBasket);
   const createSale = useAppStore((s) => s.createSale);
+  const addToast = useAppStore((s) => s.addToast);
   const setBasketLoyalty = useAppStore((s) => s.setBasketLoyalty);
   const lookupLoyaltyCard = useAppStore((s) => s.lookupLoyaltyCard);
 
@@ -60,6 +64,8 @@ export default function Till() {
   const [pinTitle, setPinTitle] = useState('');
   const [pinCallback, setPinCallback] = useState<((user: any, pin: string) => void) | null>(null);
   const [currencyConfig, setCurrencyConfig] = useState<any>(null);
+  const [receiptStore, setReceiptStore] = useState<ReceiptStore>({ name: storeName });
+  const [showLoyalty, setShowLoyalty] = useState(false);
   const [weightPlu, setWeightPlu] = useState<Plu | null>(null);
 
   useEffect(() => {
@@ -77,8 +83,14 @@ export default function Till() {
         .then((cfg) => { if (cfg) deviceManager.applyConfig(cfg); })
         .catch(() => {});
     }
-    deviceManager.getScale().connect().catch(() => {});
-  }, [storeId]);
+    apiFetch(`/api/settings/receipt?store_id=${encodeURIComponent(storeId || '')}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s) => { if (s) setReceiptStore(s); })
+      .catch(() => {});
+    // Keep prices current on a till that is left open all day
+    const refresh = setInterval(() => { fetchPlus(); fetchPluCategories(); }, 5 * 60_000);
+    return () => clearInterval(refresh);
+  }, [storeId, fetchPlus, fetchPluCategories]);
 
   const getEffectivePrice = useCallback((plu: Plu): number => {
     const storeNumber = sessionStorage.getItem('pos_store_number');
@@ -166,98 +178,49 @@ export default function Till() {
     setShowPayment(true);
   };
 
-  const handlePay = async (method: string, note?: string, amountTendered?: number) => {
+  const handlePay = async (method: string, note?: string, amountTendered?: number): Promise<string | null> => {
     const tab = basketTabs.find((t) => t.tabId === activeTabId);
-    if (!tab) return;
-    const subtotal = moneySum(tab.items.map((i: any) => qtyPriceTotal(i.quantity, i.unit_price)));
-    const discount = round2(tab.discount || 0);
-    const total = Math.max(0, round2(subtotal - discount));
-
+    if (!tab) return 'This basket is no longer open';
     const result = await createSale({
+      client_sale_id: tab.saleId, // the same basket can never be charged twice
       store_id: storeId,
       staff_user_id: tab.staffUserId,
       pin: tab.staffPin || undefined,
-      items: tab.items.map((i: any) => ({
-        plu_id: i.plu_id,
-        plu_name: i.name,
-        quantity: i.quantity,
-        unit_price: i.unit_price,
-        total_price: qtyPriceTotal(i.quantity, i.unit_price),
-      })),
-      total_amount: round2(total),
-      discount_amount: discount,
+      items: tab.items.map((i: any) => ({ plu_id: i.plu_id, plu_name: i.name, quantity: round3(i.quantity), unit_price: i.unit_price })),
+      total_amount: basketTotals(tab).total,
+      discount_amount: round2(tab.discount || 0),
       payment_method: method,
       payment_note: note || '',
       loyalty_card_id: tab.loyaltyCardId,
-      cash_given: method === 'cash' && amountTendered != null ? Number(amountTendered) : undefined,
+      cash_given: method === 'cash' ? amountTendered : undefined,
     });
-
-    setShowPayment(false);
-
     if (result.error) {
-      alert(result.error);
-      return;
+      if (/Price mismatch/.test(result.error)) { fetchPlus(); return 'A price has just changed. Remove that item and add it again.'; }
+      return result.error;
     }
-
+    setShowPayment(false);
     setLastTransaction(result.transaction);
     setShowReceipt(true);
-    useAppStore.getState().closeBasket(activeTabId!);
-
+    useAppStore.getState().closeBasket(tab.tabId);
     if (method === 'cash') {
-      deviceManager.getDrawer().open().catch(() => {});
+      const problem = await deviceManager.openDrawer();
+      if (problem) addToast('error', `Cash drawer: ${problem}`);
     }
+    return null;
   };
 
-  const handlePrint = () => {
-    const tx = lastTransaction;
-    const printer = deviceManager.getPrinter();
-    if (printer.getStatus && printer.getStatus() !== 'offline' && printer.getStatus() !== 'error' && tx) {
-      const lines = buildReceiptLines(
-        tx, storeName, currencyConfig?.symbol || '£',
-        (d: Date) => d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-        (d: Date) => d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
-      );
-      printer.print(lines).catch(() => {});
+  const handlePrint = async () => {
+    if (!lastTransaction) return;
+    if (deviceManager.canPrint) {
+      const problem = await deviceManager.print(buildReceiptLines(lastTransaction, receiptStore, symbol));
+      if (problem) addToast('error', `Printer: ${problem}`);
       return;
     }
-    const receiptEl = document.getElementById('receipt-content');
-    if (!receiptEl) return;
-    const printWin = window.open('', '_blank');
-    if (!printWin) return;
-    printWin.document.write(`
-      <html><head><title>Receipt</title>
-      <style>
-        @page { size: 80mm auto; margin: 0; }
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body {
-          width: 80mm; margin: 0 auto; padding: 3mm 4mm;
-          font-family: 'Courier New', Courier, monospace;
-          font-size: 11px; color: #000; background: #fff;
-        }
-        #receipt-content { width: 72mm; }
-      </style></head><body>
-      ${receiptEl.innerHTML}
-      <script>window.onload=function(){window.print();window.close()}</scr'+'ipt>
-    </body></html>`);
-    printWin.document.close();
+    if (desktop) { addToast('error', 'No receipt printer is set up. Open Devices to choose one.'); return; }
+    window.print(); // index.css prints only the receipt
   };
 
-  const handleAddLoyalty = () => {
-    setPinTitle('Enter PIN to add loyalty');
-    setPinCallback(() => async (_user: any) => {
-      const code = prompt('Scan or type loyalty card number:');
-      if (!code) return;
-      const card = await lookupLoyaltyCard(code);
-      if (!card) {
-        alert('Card not found');
-        return;
-      }
-      if (activeTabId) {
-        setBasketLoyalty(activeTabId, card.card_id, card.customer_name, card.cashback_balance);
-      }
-    });
-    setShowPinPrompt(true);
-  };
+  const handleAddLoyalty = () => setShowLoyalty(true);
 
   const handleNewTab = () => {
     setPinTitle('Enter PIN to open new tab');
@@ -276,19 +239,17 @@ export default function Till() {
   const symbol = currencyConfig?.symbol || '£';
 
   const activeTab = basketTabs.find((t) => t.tabId === activeTabId);
-  const paymentTotal = activeTab
-    ? Math.max(0, activeTab.items.reduce((sum: number, i: any) => sum + i.unit_price * i.quantity, 0) - (activeTab.discount || 0))
-    : 0;
+  const paymentTotal = activeTab ? basketTotals(activeTab).total : 0;
 
   return (
     <div style={{
-      display: 'flex', flexDirection: 'column', height: '100vh', overflow: 'hidden',
+      display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden',
       background: 'var(--bg-primary)', color: 'var(--text-primary)',
     }}>
       {/* Scan Input */}
       <div style={{ flexShrink: 0 }}>
         <TillNotificationBar storeId={storeId} />
-        <ScanInput onPluFound={handleBarcodeScan} onBarcodeLookup={handleBarcodeLookup} />
+        <ScanInput onPluFound={handleBarcodeScan} onBarcodeLookup={handleBarcodeLookup} paused={showPayment || showLoyalty || showPinPrompt || !!weightPlu} />
       </div>
 
       {/* Category Bar */}
@@ -313,7 +274,7 @@ export default function Till() {
       {/* Main area */}
       <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
         {/* Left column: Header → PLU Grid → Nav Footer */}
-        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '80%', alignSelf: 'flex-start' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
           <div style={{
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
             padding: '8px 16px', background: 'linear-gradient(135deg, #004f6d, #088f8f)',
@@ -331,11 +292,11 @@ export default function Till() {
               <span style={{ fontSize: '0.85rem', fontWeight: 600, fontFamily: 'monospace' }}>
                 {now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
               </span>
-              <WeightMonitor weight={null} />
+              <WeightMonitor />
               <button
                 className="btn btn-ghost"
                 style={{ fontSize: '0.75rem', padding: '4px 10px', border: '1px solid rgba(255,255,255,0.35)' }}
-                onClick={async () => { await useAuthStore.getState().logout(); }}
+                onClick={() => { void useAuthStore.getState().logout(); }}
               >
                 Logout
               </button>
@@ -370,7 +331,7 @@ export default function Till() {
           </nav>
         </div>
         {/* Right column: Basket Panel */}
-        <div style={{ width: '360px', flexShrink: 0, display: 'flex', flexDirection: 'column', minHeight: 0, height: '80%', alignSelf: 'flex-start' }}>
+        <div style={{ width: '360px', flexShrink: 0, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
           <BasketPanel
             onFinalise={handleFinalise}
             onAddLoyalty={handleAddLoyalty}
@@ -384,31 +345,26 @@ export default function Till() {
         </div>
       </div>
 
-      <PaymentModal
-        isOpen={showPayment}
-        onClose={() => setShowPayment(false)}
-        onPay={handlePay}
-        total={paymentTotal}
-        currencySymbol={symbol}
-      />
-
-      <WeightModal
-        isOpen={!!weightPlu}
-        plu={weightPlu}
-        pricePerKg={weightPlu ? getEffectivePrice(weightPlu) : 0}
-        currencySymbol={symbol}
-        onConfirm={handleWeightConfirm}
-        onCancel={() => setWeightPlu(null)}
-      />
-
-      <ReceiptModal
-        isOpen={showReceipt}
-        onClose={() => setShowReceipt(false)}
-        onPrint={handlePrint}
-        transaction={lastTransaction}
-        currencySymbol={symbol}
-        storeName={storeName}
-      />
+      {showPayment && activeTab && (
+        <PaymentModal onClose={() => setShowPayment(false)} onPay={handlePay} total={paymentTotal} currencySymbol={symbol} />
+      )}
+      {showLoyalty && (
+        <LoyaltyPrompt
+          onClose={() => setShowLoyalty(false)}
+          onFind={async (code) => {
+            const card = await lookupLoyaltyCard(code);
+            if (!card || !activeTabId) return false;
+            setBasketLoyalty(activeTabId, card.card_id, card.customer_name, Number(card.cashback_balance));
+            return true;
+          }}
+        />
+      )}
+      {weightPlu && (
+        <WeightModal plu={weightPlu} pricePerKg={getEffectivePrice(weightPlu)} currencySymbol={symbol} onConfirm={handleWeightConfirm} onCancel={() => setWeightPlu(null)} />
+      )}
+      {showReceipt && lastTransaction && (
+        <ReceiptModal onClose={() => setShowReceipt(false)} onPrint={handlePrint} transaction={lastTransaction} currencySymbol={symbol} store={receiptStore} />
+      )}
     </div>
   );
 }
