@@ -5,7 +5,7 @@ import { apiFetch } from '../../lib/api';
 import { useLabels } from '../../components/Labels/useLabels';
 import { printHtml } from '../../lib/printHtml';
 import { TICKET_SIZES, ticketsPage, type Ticket } from '../../lib/tickets';
-import type { LabelDesign } from '../../lib/labelDesign';
+import { type LabelDesign } from '../../lib/labelDesign';
 import type { Plu } from '../../types';
 
 const BADGES = ['', 'Offer', 'New', 'Local', 'Fresh today', 'Butcher’s choice'];
@@ -46,10 +46,10 @@ export default function ShelfLabels() {
   const shown = useMemo(() => plusItems.filter((p) => (category === 'all' || p.category_id === category) && (!search.trim() || `${p.plu_number} ${p.name}`.toLowerCase().includes(search.trim().toLowerCase()))), [plusItems, category, search]);
   const picked = plusItems.filter((p) => chosen.has(p.plu_id));
   const unpriced = picked.filter((p) => priceOf(p) <= 0);
-  const ticket = (p: Plu): Ticket => ({ name: p.name, plu_number: p.plu_number, price: priceOf(p), by_weight: p.uses_scale, allergens: p.allergens || [], ean: p.ean });
+  const ticket = (p: Plu): Ticket => ({ name: p.name, plu_number: p.plu_number, price: priceOf(p), by_weight: p.uses_scale, ean: p.ean });
   const size = TICKET_SIZES.find((s) => s.id === sizeId)!;
   const tickets = picked.filter((p) => priceOf(p) > 0).flatMap((p) => Array.from({ length: copies }, () => ticket(p)));
-  const example = tickets[0] ?? { name: 'Cumberland sausages', plu_number: '001', price: 9.5, by_weight: true, allergens: ['gluten', 'sulphites'], ean: null };
+  const example = tickets[0] ?? { name: 'Cumberland sausages', plu_number: '001', price: 9.5, by_weight: true, ean: null };
   // The preview is one card of the chosen size, drawn by the same code that prints
   const preview = ticketsPage([example], { ...size, sheet: [size.w, size.h + 0.5], cols: 1, rows: 1, top: 0, left: 0 }, d, store?.name || '', badge);
   const pxW = size.w * 3.78; const zoom = Math.min(1, 320 / pxW);
@@ -61,7 +61,7 @@ export default function ShelfLabels() {
     setSaving(false);
     addToast(r.ok ? 'success' : 'error', r.ok ? 'Design saved for all stores' : (await r.json()).error || 'Not saved');
   };
-  const check = (key: 'show_number' | 'show_allergens' | 'show_barcode', label: string) => (
+  const check = (key: 'show_number' | 'show_barcode', label: string) => (
     <label style={{ display: 'flex', gap: '8px' }}><input type="checkbox" checked={d[key]} onChange={(e) => set(key, e.target.checked)} />{label}</label>
   );
 
@@ -115,7 +115,6 @@ export default function ShelfLabels() {
             <label><span className="form-label">Header line (store name if empty)</span><input className="form-input" style={{ width: '100%' }} maxLength={60} value={d.tagline} onChange={(e) => set('tagline', e.target.value)} /></label>
             <label><span className="form-label">Small print</span><input className="form-input" style={{ width: '100%' }} maxLength={90} placeholder="Ask us about cutting to order" value={d.note} onChange={(e) => set('note', e.target.value)} /></label>
             <label style={{ display: 'flex', gap: '8px', alignItems: 'center' }}><input type="color" value={d.accent} onChange={(e) => set('accent', e.target.value)} />Header colour</label>
-            {check('show_allergens', 'Show allergens')}
             {check('show_number', 'Show PLU number')}
             {check('show_barcode', 'Show barcode on the larger sizes')}
           </fieldset>

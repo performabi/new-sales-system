@@ -1,7 +1,7 @@
 {
   "name": "performa-till",
   "productName": "Performa Till",
-  "version": "1.3.0",
+  "version": "1.4.1",
   "description": "Till for butcher shops. Sells, weighs and prints with or without the internet.",
   "author": "Performa BI",
   "private": true,

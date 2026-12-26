@@ -169,7 +169,7 @@ export default function Till() {
     if (missing.length) return `No label: the ingredients do not name ${missing.join(', ')}. Ask a manager to fix them in PLU, under Label.`;
     const d = labels.design;
     const pack = {
-      name: weightPlu.name, kg, price_per_kg: price, total, allergens: weightPlu.allergens || [], packed: new Date(), details, symbol,
+      name: weightPlu.name, kg, price_per_kg: price, total, packed: new Date(), details, symbol,
       store: receiptStore.name || storeName, address: [receiptStore.address, receiptStore.postcode].filter(Boolean).join(', '),
       // Only when the till is set to read scale labels, or the barcode would not scan back
       barcode: labelFormat?.enabled ? scaleBarcode(labelFormat, weightPlu.plu_number, total, kg) : null,
@@ -182,7 +182,9 @@ export default function Till() {
       const problem = await printHtml(packPage(pack, d));
       if (problem) return problem;
     }
-    addToast('success', `Label printed: ${weightPlu.name}, ${kg.toFixed(3)} kg`);
+    if (pack.barcode) addToast('success', `Label printed: ${weightPlu.name}, ${kg.toFixed(3)} kg. Scan it to add it to the basket.`);
+    else addToast('error', 'Label printed without a barcode. At head office, switch on Setup, then Scale Labels.');
+    setWeightPlu(null); // ready for the scanner
     return null;
   };
 

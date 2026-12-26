@@ -9,14 +9,13 @@ export interface LabelDesign {
   tagline: string;         // short line under the logo, e.g. "Family butcher since 1985"
   note: string;            // small print at the foot of a ticket
   show_number: boolean;
-  show_allergens: boolean;
   show_barcode: boolean;
   /** Pack labels: a label printer through the print window, or the till's receipt printer */
   pack_printer: 'label' | 'receipt';
   pack_width: number;      // mm
   pack_height: number;     // mm
 }
-export const DEFAULT_LABELS: LabelDesign = { logo: '', accent: '#7f1d1d', tagline: '', note: '', show_number: true, show_allergens: true, show_barcode: true, pack_printer: 'label', pack_width: 58, pack_height: 80 };
+export const DEFAULT_LABELS: LabelDesign = { logo: '', accent: '#7f1d1d', tagline: '', note: '', show_number: true, show_barcode: true, pack_printer: 'label', pack_width: 58, pack_height: 80 };
 
 /** What goes on one product's pack label. */
 export interface ProductLabel { ingredients: string; use_by_days: number | null; storage: string; origin: string }
@@ -31,7 +30,7 @@ export function cleanLabels(v: any): LabelDesign | { error: string } {
   return {
     logo, accent: /^#[0-9a-f]{6}$/i.test(v?.accent) ? v.accent : DEFAULT_LABELS.accent,
     tagline: line(v?.tagline, 60), note: line(v?.note, 90),
-    show_number: v?.show_number !== false, show_allergens: v?.show_allergens !== false, show_barcode: v?.show_barcode !== false,
+    show_number: v?.show_number !== false, show_barcode: v?.show_barcode !== false,
     pack_printer: v?.pack_printer === 'receipt' ? 'receipt' : 'label',
     pack_width: within(v?.pack_width, 40, 110, DEFAULT_LABELS.pack_width), pack_height: within(v?.pack_height, 30, 160, DEFAULT_LABELS.pack_height),
   };

@@ -13,8 +13,10 @@ export function printHtml(html: string): Promise<string | null> {
       const images = [...w.document.images].filter((i) => !i.complete);
       void Promise.all(images.map((i) => new Promise((done) => { i.onload = i.onerror = done; }))).then(() => {
         if ([...w.document.querySelectorAll('[data-fit]')].some((e) => e.scrollHeight > e.clientHeight + 1)) return resolve('The details do not fit on this label size. Choose a taller label.');
+        w.focus(); w.print(); // returns once the print window is closed
+        // Hand the keyboard back, or the next barcode scan would be typed into this hidden page
+        frame.blur(); window.focus();
         resolve(null);
-        w.focus(); w.print();
       });
     };
     frame.srcdoc = html;

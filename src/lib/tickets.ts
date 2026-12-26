@@ -13,6 +13,7 @@ export function barcodeSvg(code: string, widthMm = 33, heightMm = 12): string {
   return `<svg class="bar" viewBox="0 0 113 ${tall}" style="width:${widthMm}mm;height:${heightMm}mm" fill="#000">${rects.replace(/height="50"/g, `height="${tall - 11}"`)}<text x="56" y="${tall - 1}" font-size="11" text-anchor="middle" font-family="monospace">${code}</text></svg>`;
 }
 
+
 const page = (size: string, css: string, body: string) => `<!doctype html><html><head><meta charset="utf-8"><title>Print</title><style>
   @page { size: ${size}; margin: 0; } * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: Arial, Helvetica, sans-serif; color: #000; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -29,7 +30,7 @@ export const TICKET_SIZES: TicketSize[] = [
   { id: 'roll-100', name: 'Label printer, 100 × 50 mm', sheet: [100, 50], cols: 1, rows: 1, w: 100, h: 50, top: 0, left: 0 },
 ];
 
-export interface Ticket { name: string; plu_number: string; price: number; by_weight: boolean; allergens: string[]; ean: string | null }
+export interface Ticket { name: string; plu_number: string; price: number; by_weight: boolean; ean: string | null }
 
 export function ticketHtml(t: Ticket, size: TicketSize, d: LabelDesign, store: string, badge: string): string {
   const tall = size.h > size.w;
@@ -39,8 +40,10 @@ export function ticketHtml(t: Ticket, size: TicketSize, d: LabelDesign, store: s
   const price = `£${t.price.toFixed(2)}`;
   // Upright cards put "per kg" under the price, so the figures can be much bigger
   const priceMm = tall ? Math.min(30 * unit, ((size.w - 8) / price.length) * 1.7) : Math.min(14 * unit, ((size.w - 6) / (price.length + (t.by_weight ? 1.6 : 0))) * 1.55);
+  const coded = !tall && size.h >= 40 && d.show_barcode && !!t.ean;
+  const figure = coded ? priceMm * (size.h < 55 ? 0.68 : 0.78) : priceMm;
   const head = d.tagline || store;
-  const barcode = d.show_barcode && t.ean && size.h >= 40 ? barcodeSvg(t.ean, Math.min(37, Math.max(31, 25 * unit)), Math.min(16, 9 * unit)) : '';
+  const barcode = d.show_barcode && t.ean && size.h >= 40 ? barcodeSvg(t.ean, Math.min(37, Math.max(31, 25 * unit)), Math.min(14, 8 * unit)) : '';
   return `<div class="t" style="width:${size.w}mm;height:${size.h}mm">
     <div class="h" style="background:${d.accent};min-height:${mm(6.5)};padding:${mm(1)} ${mm(2)}">
       ${d.logo ? `<img src="${d.logo}" style="height:${mm(5)}" alt="">` : ''}<span style="font-size:${mm(head.length > 22 ? 2.3 : 2.8)}">${safe(head)}</span>
@@ -48,9 +51,8 @@ export function ticketHtml(t: Ticket, size: TicketSize, d: LabelDesign, store: s
     </div>
     <div class="m" style="padding:${mm(0.8)} ${mm(2)}">
       <div class="n" style="font-size:${mm((t.name.length > 26 ? 3.4 : 4.2) * (tall ? 1.6 : 1))}">${safe(t.name)}</div>
-      <div class="p" style="font-size:${priceMm.toFixed(2)}mm">${price}${t.by_weight ? `<small style="font-size:0.34em${tall ? ';display:block;margin:0' : ''}">per kg</small>` : ''}</div>
-      ${d.show_allergens && t.allergens.length ? `<div class="a" style="font-size:${mm(2.2)}">Contains: <b>${safe(t.allergens.join(', '))}</b></div>` : ''}
-      ${barcode}
+      <div class="p" style="font-size:${figure.toFixed(2)}mm">${price}${t.by_weight ? `<small style="font-size:0.34em${tall ? ';display:block;margin:0' : ''}">per kg</small>` : ''}</div>
+      <div class="codes">${barcode}</div>
     </div>
     <div class="f" style="font-size:${mm(1.9)};padding:0 ${mm(2)} ${mm(0.8)}"><span>${safe(d.note)}</span><span>${d.show_number ? `PLU ${safe(t.plu_number)}` : ''}</span></div>
   </div>`;
@@ -62,7 +64,8 @@ const TICKET_CSS = `.sheet { display: grid; page-break-after: always; overflow: 
   .h img { max-width: 40%; object-fit: contain; background: #fff; border-radius: 0.6mm; } .h b { background: #fff; color: #000; border-radius: 0.6mm; text-transform: uppercase; white-space: nowrap; }
   .m { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; overflow: hidden; }
   .n { font-weight: 700; line-height: 1.1; } .p { font-weight: 800; line-height: 1.05; white-space: nowrap; } .p small { font-weight: 700; margin-left: 0.15em; }
-  .a { line-height: 1.15; } .f { display: flex; justify-content: space-between; gap: 2mm; color: #333; } .bar { display: block; }`;
+  .a { line-height: 1.15; } .f { display: flex; justify-content: space-between; gap: 2mm; color: #333; } .bar { display: block; }
+  .codes { display: flex; justify-content: center; }`;
 
 export function ticketsPage(tickets: Ticket[], size: TicketSize, d: LabelDesign, store: string, badge: string): string {
   const per = size.cols * size.rows;
@@ -72,7 +75,7 @@ export function ticketsPage(tickets: Ticket[], size: TicketSize, d: LabelDesign,
 
 // ---------------- counter pack labels ----------------
 export interface Pack {
-  name: string; kg: number; price_per_kg: number; total: number; allergens: string[]; barcode: string | null;
+  name: string; kg: number; price_per_kg: number; total: number; barcode: string | null;
   packed: Date; details: ProductLabel; store: string; address: string; symbol?: string;
 }
 export const dueDate = (p: Pick<Pack, 'packed' | 'details'>) => (p.details.use_by_days == null ? null : new Date(p.packed.getFullYear(), p.packed.getMonth(), p.packed.getDate() + p.details.use_by_days));
@@ -92,7 +95,7 @@ export function packPage(p: Pack, d: LabelDesign): string {
     <h1>${safe(p.name)}</h1>
     <div class="row"><div>${p.kg.toFixed(3)} kg<br>${money(p.price_per_kg)} per kg</div><div class="total">${money(p.total)}</div></div>
     <div class="row"><span>Packed ${ukDate(p.packed)}</span>${due ? `<b>Use by ${ukDate(due)}</b>` : ''}</div>
-    ${ingredients ? `<div>Ingredients: ${ingredients}</div>` : p.allergens.length ? `<div><b>Contains: ${safe(p.allergens.join(', ').toUpperCase())}</b></div>` : ''}
+    ${ingredients ? `<div>Ingredients: ${ingredients}</div>` : ''}
     ${p.details.origin ? `<div>${safe(p.details.origin)}</div>` : ''}
     ${p.details.storage ? `<div>${safe(p.details.storage)}</div>` : ''}
     <div>${safe(p.address)}</div>
@@ -127,7 +130,7 @@ export function packLines(p: Pack): ReceiptLine[] {
     { type: 'text', text: `${p.kg.toFixed(3)} kg @ ${money(p.price_per_kg)}/kg` },
     { type: 'title', text: money(p.total) },
     text(`Packed ${ukDate(p.packed)}`), ...(due ? [{ type: 'bold', text: `Use by ${ukDate(due)}` } as ReceiptLine] : []),
-    ...(ingredients ? [text(`Ingredients: ${ingredients}`)] : p.allergens.length ? [{ type: 'bold', text: `Contains: ${p.allergens.join(', ').toUpperCase()}` } as ReceiptLine] : []),
+    ...(ingredients ? [text(`Ingredients: ${ingredients}`)] : []),
     ...[p.details.origin, p.details.storage, p.address].filter(Boolean).map(text),
     ...(p.barcode ? [{ type: 'barcode', text: p.barcode } as ReceiptLine] : []),
   ];

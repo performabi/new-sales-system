@@ -91,11 +91,14 @@ const SECTIONS: Section[] = [
       },
       {
         q: 'How do I print a price label for a weighed pack?',
-        a: 'In the Weigh Item window, weigh the pack and press Print Label. The label shows the weight, price per kg, total, packed date, use-by date, ingredients, allergens and your store address. If scale label reading is switched on (Setup, then Scale Labels), it also has a barcode the till can scan at payment. The item is not added to the basket until it is scanned or you press Add to Basket.',
+        a: 'In the Weigh Item window, weigh the pack and press Print Label. The label shows the weight, price per kg, total, packed date, use-by date, ingredients and your store address. If scale label reading is switched on (Setup, then Scale Labels), it also has a barcode the till can scan at payment. The item is not added to the basket until it is scanned or you press Add to Basket.',
         steps: [
           'Once, at head office: open PLU, press Label beside the product and enter its ingredients, use-by days, storage and origin.',
           'Include meat percentages where the product needs them, for example Pork (85%).',
-          'Allergens ticked on the product must be named in the ingredients, or the label will not print.',
+          'If you enter ingredients, allergens ticked on the product must be named in them, or the label will not print.',
+          'Ingredients and use-by days are optional for food weighed while the customer waits.',
+          'Press Print Label, then scan the label to add the item to the basket.',
+          'Labels do not carry allergen information. Keep your allergen leaflet at the counter and your website page up to date.',
           'Choose a label printer or the receipt printer in Shelf Labels, under Scale price labels at the till.',
         ],
       },
