@@ -179,7 +179,7 @@ export default function Sidebar() {
           {!sidebarCollapsed && (
             <div className="brand-text" style={{ display: 'flex', flexDirection: 'column' }}>
               <span className="brand-title">HEAD OFFICE</span>
-              {openName && <span style={{ fontWeight: 700, fontSize: '0.95rem' }}>{openName}</span>}
+              {openName && <span style={{ fontWeight: 700, fontSize: '0.95rem', color: '#fff' }}>{openName}</span>}
               <span className="brand-user" style={{ fontWeight: 600 }}>{displayName}</span>
               <span className="brand-role" style={{
                 fontSize: '0.72rem',

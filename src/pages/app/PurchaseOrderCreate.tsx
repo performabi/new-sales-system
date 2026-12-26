@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useAppStore } from '../../store/appStore';
 import { useAuthStore } from '../../store/authStore';
 import type { ItemSizing } from '../../types';
@@ -22,6 +22,7 @@ function costPerUnit(item: ManualItem): number {
 
 export default function PurchaseOrderCreate() {
   const navigate = useNavigate();
+  const { slug } = useParams();
   const {
     stores, fetchStores, suppliers, fetchSuppliers,
     plusItems, fetchPlus, savePoDraft,
@@ -113,7 +114,7 @@ export default function PurchaseOrderCreate() {
     });
     setManualSubmitting(false);
     if (!result.error) {
-      navigate('/app/inventory/purchase-orders');
+      navigate(`/app/${slug}/inventory/purchase-orders`);
     }
   };
 
@@ -260,7 +261,7 @@ export default function PurchaseOrderCreate() {
           </span>
         </div>
         <div style={{ display: 'flex', gap: '10px' }}>
-          <button className="btn btn-ghost" onClick={() => navigate('/app/inventory/purchase-orders')}>Cancel</button>
+          <button className="btn btn-ghost" onClick={() => navigate(`/app/${slug}/inventory/purchase-orders`)}>Cancel</button>
           <button className="btn btn-primary" onClick={handleSubmit}
             disabled={manualSubmitting || !manualStoreId || !manualSupplierId || manualItems.every((i) => !i.plu_id || i.quantity_ordered <= 0)}>
             {manualSubmitting ? 'Creating…' : 'Create PO Draft'}

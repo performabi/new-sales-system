@@ -1027,18 +1027,21 @@ export default async function handler(req: any, res: any) {
         const storeId = (req.query as any).store_id as string;
         const dateFrom = (req.query as any).date_from as string || '';
         const dateTo = (req.query as any).date_to as string || '';
-        let q = supabaseAdmin.from('staff_timesheets').select('timesheet_id, clock_in, clock_out, store_id, user_id, users(full_name), stores(name)').order('clock_in', { ascending: false });
+        let q = supabaseAdmin.from('staff_timesheets').select('timesheet_id, clock_in, clock_out, store_id, user_id, stores(name)').order('clock_in', { ascending: false });
         if (storeId) q = (q as any).eq('store_id', storeId);
         if (dateFrom) q = (q as any).gte('clock_in', dayStart(dateFrom));
         if (dateTo) q = (q as any).lte('clock_in', dayEnd(dateTo));
         const { data, error } = await fetchAll(q);
         if (error) return res.status(400).json({ error: error.message });
+        // Looked up separately: older companies have two links from timesheets to users, so the database cannot join them by itself
+        const { data: people } = await fetchAll(supabaseAdmin.from('users').select('user_id, full_name').order('user_id'));
+        const names = new Map(((people as any[]) ?? []).map((u) => [u.user_id, u.full_name]));
         const rows = ((data as any[]) ?? []).map((ts: any) => {
           const clockIn = ts.clock_in ? new Date(ts.clock_in) : null;
           const clockOut = ts.clock_out ? new Date(ts.clock_out) : null;
           let hours: number | string = '—'; let breakMins = 0; let overtime = 0; let flag = '';
           if (clockIn && clockOut) { const grossH = (clockOut.getTime() - clockIn.getTime()) / 3600000; if (grossH > 6) breakMins = 30; else if (grossH > 4) breakMins = 15; const netH = Math.max(0, grossH - breakMins / 60); hours = Number(netH.toFixed(2)); overtime = netH > 8 ? Number((netH - 8).toFixed(2)) : 0; } else if (clockIn && !clockOut) flag = 'missing punch';
-          return { date: clockIn ? localDate(clockIn) : '—', user: (ts as any).users?.full_name || ts.user_id?.slice(0, 8) || '—', store: (ts as any).stores?.name || ts.store_id?.slice(0, 8) || '—', clock_in: clockIn ? localDateTime(clockIn) : '—', clock_out: clockOut ? localDateTime(clockOut) : '—', break_mins: breakMins, hours, overtime, flag };
+          return { date: clockIn ? localDate(clockIn) : '—', user: names.get(ts.user_id) || ts.user_id?.slice(0, 8) || '—', store: (ts as any).stores?.name || ts.store_id?.slice(0, 8) || '—', clock_in: clockIn ? localDateTime(clockIn) : '—', clock_out: clockOut ? localDateTime(clockOut) : '—', break_mins: breakMins, hours, overtime, flag };
         });
         return res.json({ data: rows, columns: ['date', 'user', 'store', 'clock_in', 'clock_out', 'break_mins', 'hours', 'overtime', 'flag'] });
       } catch (err) { console.error('timesheets report error:', err); return res.status(500).json({ error: 'Internal server error' }); }

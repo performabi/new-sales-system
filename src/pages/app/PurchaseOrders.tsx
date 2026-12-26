@@ -1,6 +1,6 @@
 // src/pages/PurchaseOrders.tsx
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useAppStore } from '../../store/appStore';
 import { useAuthStore } from '../../store/authStore';
 import DataTable from '../../components/UI/DataTable';
@@ -8,6 +8,7 @@ import { formatCurrency } from '../../lib/formatCurrency';
 
 export default function PurchaseOrders() {
   const navigate = useNavigate();
+  const { slug } = useParams();
   const {
     purchaseOrders, purchaseOrdersLoading, fetchPurchaseOrders,
     lockPurchaseOrder, fetchSuppliers, suppliers,
@@ -340,7 +341,7 @@ export default function PurchaseOrders() {
             <h3 style={{ marginBottom: '4px' }}>✍️ Manual Purchase Order</h3>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Create a PO from scratch by selecting items individually.</p>
           </div>
-          <button className="btn btn-primary" onClick={() => navigate('/app/inventory/purchase-orders/create')}>+ New Manual PO</button>
+          <button className="btn btn-primary" onClick={() => navigate(`/app/${slug}/inventory/purchase-orders/create`)}>+ New Manual PO</button>
         </div>
       </div>
 
