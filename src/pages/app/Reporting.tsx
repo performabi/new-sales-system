@@ -4,6 +4,18 @@ import { useAppStore } from '../../store/appStore';
 import { apiFetch } from '../../lib/api';
 import { localToday } from '../../lib/math';
 import { REPORTS } from '../../lib/reports';
+import { formatCurrency } from '../../lib/formatCurrency';
+
+const MONEY = /(^|_)(revenue|cogs|margin|price|cost|total|discount|ticket|basket)$/;
+const MAX_ROWS = 500; // on screen; exports have every row
+/** In the basket report these belong to the whole ticket, so they are written once. */
+const TICKET_COLUMNS = ['date', 'ticket', 'store', 'served_by', 'customer', 'payment', 'discount', 'ticket_total'];
+
+function cell(column: string, value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (column !== 'ticket' && MONEY.test(column) && value !== '' && !Number.isNaN(Number(value))) return formatCurrency(Number(value));
+  return String(value);
+}
 
 function dateNDaysAgo(days: number): string {
   const d = new Date();
@@ -125,7 +137,7 @@ export default function Reporting() {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'flex-end' }}>
           <div style={{ flex: '1 1 200px', minWidth: '200px' }}>
             <label className="form-label">Report Type</label>
-            <select className="form-input" value={selectedReportId || ''} onChange={(e) => setSelectedReportId(e.target.value || null)}>
+            <select className="form-input" style={{ width: '100%' }} value={selectedReportId || ''} onChange={(e) => setSelectedReportId(e.target.value || null)}>
               <option value="">— Select a report —</option>
               {REPORTS.map((r) => (
                 <option key={r.id} value={r.id}>{r.title}</option>
@@ -134,9 +146,9 @@ export default function Reporting() {
           </div>
 
           {!isSnapshot && (
-            <div style={{ flex: '1 1 150px', minWidth: '150px' }}>
+            <div style={{ flex: '1 1 300px', minWidth: 'min(300px, 100%)' }}>
               <label className="form-label">Date Range</label>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <input className="form-input" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
                 <input className="form-input" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
               </div>
@@ -150,7 +162,7 @@ export default function Reporting() {
 
           <div style={{ flex: '1 1 150px', minWidth: '150px' }}>
             <label className="form-label">Store</label>
-            <select className="form-input" value={storeId} onChange={(e) => setStoreId(e.target.value)}>
+            <select className="form-input" style={{ width: '100%' }} value={storeId} onChange={(e) => setStoreId(e.target.value)}>
               <option value="">All Stores</option>
               {stores.map((s) => (
                 <option key={s.store_id} value={s.store_id}>{s.name}</option>
@@ -158,7 +170,7 @@ export default function Reporting() {
             </select>
           </div>
 
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
             <button className="btn btn-primary" onClick={runReport} disabled={!selectedReportId || loading}>
               {loading ? 'Running…' : 'Run Report'}
             </button>
@@ -185,7 +197,7 @@ export default function Reporting() {
       {/* Report List (when no report selected) or Report View */}
       {selectedReport ? (
         <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' }}>
             <div>
               <h2>{selectedReport.title}</h2>
               <p style={{ color: 'var(--text-muted)' }}>{selectedReport.description}</p>
@@ -219,32 +231,39 @@ export default function Reporting() {
                   {Object.entries(reportSummary).map(([k, v]) => (
                     <div key={k} className="card" style={{ padding: '16px', textAlign: 'center' }}>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>{k.replace(/_/g, ' ')}</div>
-                      <div style={{ fontSize: '1.4rem', fontWeight: 700, marginTop: '4px' }}>{String(v)}</div>
+                      <div style={{ fontSize: '1.4rem', fontWeight: 700, marginTop: '4px' }}>{cell(k, v)}</div>
                     </div>
                   ))}
                 </div>
+              )}
+              {reportData.length > MAX_ROWS && (
+                <p style={{ marginBottom: '8px', color: 'var(--text-muted)' }}>Showing the first {MAX_ROWS} of {reportData.length} rows. Export CSV or PDF for all of them.</p>
               )}
               <div className="card" style={{ overflow: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead>
                   <tr style={{ background: 'var(--bg-card-hover)', textAlign: 'left' }}>
                     {reportColumns.map((col) => (
-                      <th key={col} style={{ padding: '12px', borderBottom: '2px solid var(--border-medium)' }}>
+                      <th key={col} style={{ padding: '12px 8px', borderBottom: '2px solid var(--border-medium)' }}>
                         {col.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())}
                       </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {reportData.map((row, idx) => (
-                    <tr key={idx} style={{ borderBottom: '1px solid var(--border-light)' }}>
-                      {reportColumns.map((col) => (
-                        <td key={col} style={{ padding: '10px 12px' }}>
-                          {row[col] !== null && row[col] !== undefined ? String(row[col]) : '—'}
-                        </td>
-                      ))}
-                  </tr>
-                ))}
+                  {reportData.slice(0, MAX_ROWS).map((row, idx) => {
+                    const sameTicket = selectedReportId === 'basket-details' && idx > 0 && reportData[idx - 1].ticket === row.ticket;
+                    const newTicket = selectedReportId === 'basket-details' && !sameTicket;
+                    return (
+                      <tr key={idx} style={{ borderBottom: '1px solid var(--border-light)' }}>
+                        {reportColumns.map((col) => (
+                          <td key={col} style={{ padding: '10px 8px', borderTop: newTicket && idx > 0 ? '2px solid var(--border-medium)' : undefined, whiteSpace: ['date', 'ticket'].includes(col) ? 'nowrap' : undefined }}>
+                            {sameTicket && TICKET_COLUMNS.includes(col) ? '' : cell(col, row[col])}
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
               </tbody>
               </table>
             </div>
@@ -254,7 +273,7 @@ export default function Reporting() {
       ) : (
         <div className="card">
           <h3 style={{ marginBottom: '16px' }}>Available Reports</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(320px, 100%), 1fr))', gap: '16px' }}>
             {REPORTS.map((r) => (
               <div
                 key={r.id}

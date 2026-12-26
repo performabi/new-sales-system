@@ -13,6 +13,8 @@ import { recordError } from './errors.js';
 import { audit, handlePlatform, type Admin } from './platform.js';
 import { handleShop, receiptDesign } from './shop.js';
 import { handleOrders, PO_SELECT } from './orders.js';
+import { handleInsights } from './insights.js';
+import { REPORTS } from '../lib/reports.js';
 import { toCsv, toPdf } from './reportOutput.js';
 import { BUSINESS_TZ, dayStart, dayEnd, isDay, localDate, localDateTime } from './dates.js';
 
@@ -812,24 +814,10 @@ export default async function handler(req: any, res: any) {
     }
 
     // ---- Reports: list ----
-    if (path[0] === 'reports' && path[1] === 'list' && method === 'GET') {
-      const REPORTS = [
-        { id: 'sales-summary', title: 'Sales Summary', description: 'Total revenue, transactions, average ticket, discounts, refunds, voids grouped by day/week/month', category: 'Sales' },
-        { id: 'sales-by-plu', title: 'Sales by PLU', description: 'Quantity, revenue, discount % per PLU; top/bottom performers', category: 'Sales' },
-        { id: 'loyalty', title: 'Loyalty Performance', description: 'Cards issued, active cards, cashback earned/used/redeemed, discount totals', category: 'Loyalty' },
-        { id: 'cash-ups', title: 'Cash-ups', description: 'Expected and counted cash for each till, with differences', category: 'Sales' },
-        { id: 'refunds', title: 'Refunds', description: 'Every refund with its reason, staff member and payment method', category: 'Sales' },
-        { id: 'batches', title: 'Batches and Use-by Dates', description: 'Batches received, supplier, use-by date and status', category: 'Inventory' },
-        { id: 'purchase-orders', title: 'Purchase Orders', description: 'PO status, quantities ordered vs received, supplier performance (on-time %)', category: 'Purchasing' },
-        { id: 'timesheets', title: 'Timesheets (Clock In/Out)', description: 'Clock-in/out times, hours worked, overtime, missing punches, late/early flags', category: 'Staff' },
-        { id: 'stock', title: 'Stock / Inventory', description: 'Current stock, threshold, value, low-stock flag, stock movement (in/out)', category: 'Inventory' },
-        { id: 'cogs', title: 'COGS Report', description: 'COGS per PLU, gross margin, margin % (FIFO)', category: 'Financial' },
-        { id: 'goods-in', title: 'Goods In (Receiving)', description: 'Received quantities, received date, receiver, PO status, discrepancies', category: 'Inventory' },
-        { id: 'plu-list', title: 'PLU Master List', description: 'PLU ID, name, category, EAN, uses_scale, head-office price, per-store prices, active flag', category: 'Lists' },
-        { id: 'users-stores', title: 'Users & Stores List', description: 'Users: name, role, PIN status, assigned store, active; Stores: name, address, active', category: 'Lists' },
-      ];
-      return res.json(REPORTS);
-    }
+    if (path[0] === 'reports' && path[1] === 'list' && method === 'GET') return res.json(REPORTS);
+
+    // Basket report, top products and dashboard figures by store (src/server/insights.ts)
+    if (actor && (await handleInsights(env, req, res, actor, path, method))) return;
 
     // ---- Reports: sales-summary ----
     if (route === 'reports/sales-summary' && method === 'GET') {

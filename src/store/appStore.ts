@@ -235,7 +235,8 @@ export interface BasketTab {
 
 export const useAppStore = create<AppState>((set, get) => ({
   // ---------- Sidebar ----------
-  sidebarCollapsed: false,
+  // Folded to icons on a phone or small tablet, where the open menu would cover the page
+  sidebarCollapsed: typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches,
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
 
   // ---------- Stores ----------

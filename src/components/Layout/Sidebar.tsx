@@ -159,6 +159,7 @@ export default function Sidebar() {
       window.location.assign(item.path);
     } else {
       navigate(prefixPath(item.path));
+      if (!sidebarCollapsed && window.matchMedia('(max-width: 768px)').matches) toggleSidebar(); // get out of the way
     }
   };
 

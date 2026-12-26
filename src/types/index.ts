@@ -347,3 +347,7 @@ export interface SalesTotals {
   methods: Array<{ method: string; count: number; revenue: number }>;
   days: Array<{ date: string; revenue: number; transactions: number; refunds: number }>;
 }
+
+export interface TopItem { rank: number; plu_number: string; plu_name: string; quantity: number; revenue: number; transactions: number }
+export interface StoreFigures { store_id: string; name: string; sales: number; cogs: number; profit: number; count: number; average: number; quantity: number; without_cost: number }
+export interface DashboardFigures { stores: StoreFigures[]; top_quantity: TopItem[]; top_value: TopItem[] }

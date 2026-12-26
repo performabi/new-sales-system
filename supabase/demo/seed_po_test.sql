@@ -2,7 +2,7 @@
 -- Run in the Supabase SQL editor. Safe to run again: it replaces its own data.
 --
 -- It does three things, for up to 40 priced products:
---   1. 28 days of sales of EVERY one of them (marked 'ZZ SEED')
+--   1. 28 days of sales of EVERY one of them, in baskets of 1 to 4 items (marked 'ZZ SEED')
 --   2. 8 weeks of past deliveries, every 3, 7 or 14 days (orders named ZZ-SEED-...)
 --   3. Sets their stock to a low, middle or high level, remembering the old figure
 -- Loyalty balances and cash-up are not touched. Undo with remove_test_sales.sql.
@@ -11,7 +11,7 @@ DECLARE
   v_schema TEXT; v_store UUID; v_no TEXT; v_sup UUID; v_po UUID; v_tx UUID; v_at TIMESTAMPTZ; v_day DATE;
   v_fake_till CONSTANT UUID := '00000000-0000-0000-0000-0000000005ed'; -- keeps these out of every real drawer
   v_today DATE := (now() AT TIME ZONE 'Europe/London')::date;
-  pr RECORD; v_qty NUMERIC; v_price NUMERIC; v_line NUMERIC; v_vat_line NUMERIC; v_sales INT := 0; k INT; v_every INT;
+  pr RECORD; v_qty NUMERIC; v_price NUMERIC; v_line NUMERIC; v_vat_line NUMERIC; v_sales INT := 0; k INT; v_every INT; v_left INT;
 BEGIN
   SELECT schema_name INTO v_schema FROM public.tenants WHERE name = 'Test_Company';
   IF v_schema IS NULL THEN RAISE EXCEPTION 'Test_Company was not found'; END IF;
@@ -38,19 +38,25 @@ BEGIN
   -- 1. Sales: each product, on most days
   FOR k IN REVERSE 28..1 LOOP
     v_day := v_today - k;
-    FOR pr IN SELECT * FROM zz LOOP
+    v_left := 0;
+    FOR pr IN SELECT * FROM zz ORDER BY random() LOOP
       CONTINUE WHEN random() < 0.15;
-      v_at := (v_day + time '08:00' + random() * interval '9 hours') AT TIME ZONE 'Europe/London';
       v_qty := CASE WHEN pr.uses_scale THEN round((0.4 + random() * (1 + pr.n % 4))::numeric, 3) ELSE 1 + floor(random() * (2 + pr.n % 5)) END;
       v_price := coalesce(nullif((SELECT (to_jsonb(p)->>('store_' || coalesce(v_no, '')))::numeric FROM plu p WHERE p.plu_id = pr.plu_id), 0), pr.headoffice_price);
       v_line := round(v_qty * v_price, 2);
       v_vat_line := CASE WHEN pr.vat_class = 'standard' THEN round(v_line / 6, 2) ELSE 0 END;
-      INSERT INTO sales_transactions (store_id, total_amount, vat_total, payment_method, payment_note, status, client_sale_id, device_id, created_at, synced_at)
-        VALUES (v_store, v_line, v_vat_line, CASE WHEN random() < 0.3 THEN 'cash' ELSE 'card' END, 'ZZ SEED', 'completed', gen_random_uuid(), v_fake_till, v_at, v_at)
-        RETURNING transaction_id INTO v_tx;
+      IF v_left = 0 THEN -- next customer
+        v_left := 1 + floor(random() * 4);
+        v_at := (v_day + time '08:00' + random() * interval '9 hours') AT TIME ZONE 'Europe/London';
+        INSERT INTO sales_transactions (store_id, total_amount, vat_total, payment_method, payment_note, status, client_sale_id, device_id, created_at, synced_at)
+          VALUES (v_store, 0, 0, CASE WHEN random() < 0.3 THEN 'cash' ELSE 'card' END, 'ZZ SEED', 'completed', gen_random_uuid(), v_fake_till, v_at, v_at)
+          RETURNING transaction_id INTO v_tx;
+        v_sales := v_sales + 1;
+      END IF;
+      v_left := v_left - 1;
+      UPDATE sales_transactions SET total_amount = total_amount + v_line, vat_total = vat_total + v_vat_line WHERE transaction_id = v_tx;
       INSERT INTO sale_items (transaction_id, plu_id, plu_name, quantity, unit_price, total_price, vat_class, vat_rate, vat_amount, stock_deducted)
         VALUES (v_tx, pr.plu_id, pr.name, v_qty, v_price, v_line, pr.vat_class, CASE WHEN pr.vat_class = 'standard' THEN 20 ELSE 0 END, v_vat_line, 0);
-      v_sales := v_sales + 1;
     END LOOP;
   END LOOP;
 

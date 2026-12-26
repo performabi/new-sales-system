@@ -19,7 +19,7 @@ export function toCsv(p: ReportPayload): string {
   return '\ufeff' + lines.join('\r\n');
 }
 
-const MONEY = /(^|_)(revenue|cogs|margin|price|cost|value|discount|ticket)$/;
+const MONEY = /(^|_)(revenue|cogs|margin|price|cost|value|discount|ticket|total|basket)$/;
 const money = (key: string, v: unknown) => (MONEY.test(key) && v !== null && v !== '' && !Number.isNaN(Number(v)) ? Number(v).toFixed(2) : v);
 
 /** The built-in PDF fonts only cover Western characters. */

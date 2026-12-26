@@ -8,6 +8,24 @@ export interface Report {
 
 export const REPORTS: Report[] = [
   {
+    id: 'basket-details',
+    title: 'Basket Details',
+    description: 'Every ticket line by line: what each customer took home, with price and ticket total',
+    category: 'Sales'
+  },
+  {
+    id: 'top-items-qty',
+    title: 'Top 25 Items by Quantity',
+    description: 'The 25 products that sold the most units or kg',
+    category: 'Sales'
+  },
+  {
+    id: 'top-items-value',
+    title: 'Top 25 Items by Value',
+    description: 'The 25 products that took the most money',
+    category: 'Sales'
+  },
+  {
     id: 'sales-summary',
     title: 'Sales Summary',
     description: 'Total revenue, transactions, average ticket, discounts, refunds, voids grouped by day/week/month',

@@ -60,7 +60,7 @@ export default function ReceiptSettings() {
   };
 
   const part = (title: string, textKey: 'header_text' | 'footer_text', imageKey: 'header_image' | 'footer_image', hint: string) => f && (
-    <fieldset style={{ border: '1px solid var(--border-medium)', borderRadius: '8px', padding: '12px', display: 'grid', gap: '10px' }}>
+    <fieldset style={{ border: '1px solid var(--border-medium)', borderRadius: '8px', padding: '12px', display: 'grid', gap: '10px', minWidth: 0 }}>
       <legend className="form-label" style={{ padding: '0 6px' }}>{title}</legend>
       <label><span className="form-label">{title} text</span><textarea className="form-input" style={{ width: '100%' }} rows={3} maxLength={TEXT_MAX} placeholder={hint} value={f[textKey]} onChange={(e) => setF({ ...f, [textKey]: e.target.value.split('\n').slice(0, LINES_MAX).join('\n') })} /></label>
       <label><span className="form-label">{title} picture (PNG or JPG)</span><input type="file" accept="image/png,image/jpeg" onChange={(e) => void pick(imageKey, e.target)} /></label>
@@ -76,7 +76,7 @@ export default function ReceiptSettings() {
       {!f && chosen && <div className="spinner" />}
       {f && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '24px', alignItems: 'flex-start' }}>
-          <div className="card" style={{ flex: '1 1 340px', maxWidth: '520px', padding: '20px', display: 'grid', gap: '16px' }}>
+          <div className="card" style={{ flex: '1 1 340px', minWidth: 0, maxWidth: '520px', padding: '20px', display: 'grid', gap: '16px' }}>
             {part('Header', 'header_text', 'header_image', 'Family butchers since 1985')}
             {part('Footer', 'footer_text', 'footer_image', 'Thank you! See you soon.')}
             <label style={{ display: 'flex', gap: '10px' }}><input type="checkbox" checked={allStores} onChange={(e) => setAllStores(e.target.checked)} />Use this for all stores</label>

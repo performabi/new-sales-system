@@ -147,6 +147,16 @@ const SECTIONS: Section[] = [
         a: 'Go to Head Office → Purchase Orders → Create. Choose the store and supplier, expected delivery date, and line items with unit cost. You can also use "Suggestions" to auto-generate a draft based on recent sales, how often each product is delivered, stock and open orders.',
       },
       {
+        q: 'Where do I see what each customer bought, the best sellers and how stores compare?',
+        a: 'Reporting has Basket Details (every ticket line by line, with the number printed on the receipt), Top 25 Items by Quantity and Top 25 Items by Value. Each can be filtered by date and store and exported to CSV or PDF. The Dashboard shows the average basket, gross profit, a chart each for sales, cost of goods and profit by store, a store comparison and both top 25 lists for the period you choose.',
+        steps: [
+          'Average basket is the average value of a sale in the period, before refunds.',
+          'Cost of goods uses the unit costs of deliveries received in Goods In, oldest first. Anything sold without a recorded delivery counts as no cost, and the Dashboard says how much that is.',
+          'Gross profit is total sold less cost of goods. VAT is not taken off.',
+          'Qty Sold adds units and kg together.',
+        ],
+      },
+      {
         q: 'How are suggested order quantities worked out?',
         a: 'For each product: average daily sales over the last 4 weeks, multiplied by the days between its deliveries plus the supplier lead time, less what is in stock and already on order. The result is rounded up. Days between deliveries come from Goods In over the last 8 weeks; a product delivered fewer than twice is treated as weekly. No extra safety stock is added, so raise a quantity if you want a buffer.',
         steps: [
