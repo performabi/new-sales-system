@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import Modal from '../UI/Modal';
 import PinPad from './PinPad';
+import NumPad from './NumPad';
 import { apiFetch } from '../../lib/api';
 import { formatCurrency } from '../../lib/formatCurrency';
-import { round3 } from '../../lib/math';
+import { cleanNumber, round3 } from '../../lib/math';
 
 interface Line { sale_item_id: string; plu_id: string | null; plu_name: string; quantity: number; unit_price: number; total_price: number; refunded: number }
 interface Props { sale: any; storeId: string; onClose: () => void; onDone: (refund: any) => void }
@@ -16,6 +17,7 @@ export default function RefundModal({ sale, storeId, onClose, onDone }: Props) {
   const lines: Line[] = sale.sale_items.map((i: any) => ({ ...i, quantity: Number(i.quantity), refunded: Number(i.refunded || 0) }));
   const left = (l: Line) => round3(l.quantity - l.refunded);
   const [qty, setQty] = useState<Record<string, string>>({});
+  const [active, setActive] = useState<string | null>(null); // the line the keypad types into
   const [restock, setRestock] = useState<Record<string, boolean>>({});
   const [method, setMethod] = useState<string>(sale.payment_method === 'cash' ? 'cash' : /transfer/.test(sale.payment_method) ? 'transfer' : 'card');
   const [reason, setReason] = useState(REASONS[0]);
@@ -62,13 +64,14 @@ export default function RefundModal({ sale, storeId, onClose, onDone }: Props) {
                 <td>{l.quantity}</td>
                 <td>{left(l) <= 0 ? 'Refunded' : (
                   <span style={{ display: 'flex', gap: '6px' }}>
-                    <input className="form-input" style={{ width: '90px' }} type="number" min="0" max={left(l)} step={Number.isInteger(l.quantity) ? 1 : 0.001} aria-label={`How much ${l.plu_name} to refund`} value={qty[l.sale_item_id] ?? ''} placeholder="0" onChange={(e) => setQty({ ...qty, [l.sale_item_id]: e.target.value })} />
+                    <input className="form-input" style={{ width: '90px' }} type="text" inputMode="none" autoComplete="off" onFocus={() => setActive(l.sale_item_id)} aria-label={`How much ${l.plu_name} to refund`} value={qty[l.sale_item_id] ?? ''} placeholder="0" onChange={(e) => setQty({ ...qty, [l.sale_item_id]: cleanNumber(e.target.value, 3) })} />
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => setQty({ ...qty, [l.sale_item_id]: String(left(l)) })}>All</button>
                   </span>)}</td>
                 <td style={{ textAlign: 'center' }}><input type="checkbox" aria-label={`${l.plu_name} can be sold again`} disabled={left(l) <= 0} checked={!!restock[l.sale_item_id]} onChange={(e) => setRestock({ ...restock, [l.sale_item_id]: e.target.checked })} /></td>
               </tr>))}</tbody>
           </table>
         </div>
+        {active && <NumPad value={qty[active] ?? ''} onChange={(v) => setQty({ ...qty, [active]: v })} decimals={lines.some((l) => l.sale_item_id === active && !Number.isInteger(l.quantity)) ? 3 : 0} label="Refund quantity keypad" />}
         <div><label className="form-label" htmlFor="refund-reason">Reason</label>
           <select id="refund-reason" className="form-input" style={{ width: '100%' }} value={reason} onChange={(e) => setReason(e.target.value)}>{REASONS.map((r) => <option key={r}>{r}</option>)}<option value="other">Something else</option></select>
           {reason === 'other' && <input className="form-input" style={{ width: '100%', marginTop: '8px' }} aria-label="Type the reason" placeholder="Type the reason" maxLength={200} value={other} onChange={(e) => setOther(e.target.value)} required />}</div>

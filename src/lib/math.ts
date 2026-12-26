@@ -49,3 +49,9 @@ export function basketTotals(tab: { items: Array<{ quantity: number; unit_price:
 export function localToday(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+
+/** What a number box may hold: digits, and one decimal point when decimals are allowed. */
+export function cleanNumber(text: string, decimals = 0): string {
+  const [whole, ...rest] = text.replace(decimals ? /[^\d.]/g : /\D/g, '').split('.');
+  return rest.length ? `${whole.slice(0, 7) || '0'}.${rest.join('').slice(0, decimals)}` : whole.slice(0, 7);
+}

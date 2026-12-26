@@ -1,4 +1,5 @@
 // Receipt layout and ESC/POS bytes. Shared by the browser till and the installed till.
+import type { ReceiptDesign } from '../lib/receiptDesign';
 import type { ReceiptLine } from './interfaces';
 
 // Code page 858: the printer's own numbers for characters outside plain ASCII
@@ -42,6 +43,15 @@ export function layout(line: ReceiptLine, columns: number): string[] {
 export function buildReceipt(lines: ReceiptLine[], columns = 48): Uint8Array {
   const out: number[] = [0x1b, 0x40, 0x1b, 0x74, 19]; // reset, code page 858
   for (const l of lines) {
+    if (l.type === 'image') {
+      if (l.image) { // GS v 0: a picture, one bit per dot
+        const across = l.image.w / 8;
+        out.push(0x1b, 0x61, 1, 0x1d, 0x76, 0x30, 0, across & 0xff, across >> 8, l.image.h & 0xff, l.image.h >> 8);
+        for (const c of atob(l.image.bits)) out.push(c.charCodeAt(0));
+        out.push(0x0a);
+      }
+      continue;
+    }
     const centred = l.type === 'title' || l.type === 'center';
     out.push(0x1b, 0x61, centred ? 1 : 0, 0x1b, 0x45, l.type === 'title' || l.type === 'bold' ? 1 : 0, 0x1d, 0x21, l.type === 'title' ? 0x11 : 0);
     for (const row of layout(l, columns)) out.push(...encode(row), 0x0a);
@@ -54,7 +64,7 @@ export function drawerKickBytes(pin: 0 | 1 = 0): Uint8Array {
   return Uint8Array.from([0x1b, 0x70, pin, 0x19, 0xfa]);
 }
 
-export interface ReceiptStore { name?: string; address?: string; postcode?: string; vat_number?: string }
+export interface ReceiptStore extends Partial<ReceiptDesign> { name?: string; address?: string; postcode?: string; vat_number?: string }
 export interface ReceiptItem { plu_name?: string; quantity?: number; unit_price?: number; total_price?: number; vat_class?: string; vat_amount?: number }
 export interface ReceiptTx {
   transaction_id?: string; client_sale_id?: string; created_at?: string; payment_method?: string; payment_note?: string | null;
@@ -71,9 +81,13 @@ export function buildReceiptLines(tx: ReceiptTx, store: ReceiptStore, symbol = '
   const back = !!tx.refund_of; // refunds are stored as negative amounts and printed as positive ones
   const money = (n: unknown) => `${symbol}${(back ? Math.abs(Number(n ?? 0)) : Number(n ?? 0)).toFixed(2)}`;
   const at = tx.created_at ? new Date(tx.created_at) : new Date();
-  const lines: ReceiptLine[] = [{ type: 'title', text: store.name || 'Store' }];
+  const own = (text?: string): ReceiptLine[] => (text ? text.split('\n').map((t) => ({ type: 'center', text: t })) : []);
+  const lines: ReceiptLine[] = [];
+  if (store.header_image) lines.push({ type: 'image', image: store.header_image });
+  lines.push({ type: 'title', text: store.name || 'Store' });
   if (store.address) lines.push({ type: 'center', text: [store.address, store.postcode].filter(Boolean).join(', ') });
   if (store.vat_number) lines.push({ type: 'center', text: `VAT No. ${store.vat_number}` });
+  lines.push(...own(store.header_text));
   lines.push({ type: 'center', text: `${at.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} ${at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` });
   lines.push({ type: 'center', text: `Receipt ${receiptNumber(tx)}` });
   if (back) lines.push({ type: 'title', text: 'REFUND' });
@@ -93,7 +107,11 @@ export function buildReceiptLines(tx: ReceiptTx, store: ReceiptStore, symbol = '
   if (back && Number(tx.discount_amount) < 0) lines.push({ type: 'text', text: 'Cashback returned to card', value: money(tx.discount_amount) });
   if (Number(tx.vat_total) !== 0 && tx.vat_total != null) lines.push({ type: 'text', text: 'Includes VAT at 20%', value: money(tx.vat_total) });
   if (back && tx.payment_note) lines.push({ type: 'text', text: `Reason: ${tx.payment_note}` });
-  lines.push({ type: 'rule' }, { type: 'center', text: back ? 'Please keep this receipt' : 'Thank you for your custom!' });
+  lines.push({ type: 'rule' });
+  if (back) lines.push({ type: 'center', text: 'Please keep this receipt' });
+  else if (!store.footer_text) lines.push({ type: 'center', text: 'Thank you for your custom!' });
+  lines.push(...own(store.footer_text));
+  if (store.footer_image) lines.push({ type: 'image', image: store.footer_image });
   return lines;
 }
 

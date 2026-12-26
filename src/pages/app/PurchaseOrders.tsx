@@ -44,8 +44,10 @@ export default function PurchaseOrders() {
     setEditingQty(qtyMap);
   }, [poSuggestions]);
 
+  const [generated, setGenerated] = useState<string | null>(null);
   const handleGenerate = () => {
     if (!selectedStoreId) return;
+    setGenerated(selectedStoreId);
     clearSuggestions();
     fetchPoSuggestions(selectedStoreId);
   };
@@ -279,6 +281,10 @@ export default function PurchaseOrders() {
           <div className="loading-spinner"><div className="spinner"></div></div>
         )}
 
+        {!poSuggestionsLoading && poSuggestions.length === 0 && generated && generated === selectedStoreId && (
+          <p role="status" style={{ marginTop: '12px', color: 'var(--text-muted)' }}>Nothing to order. Stock and open orders already cover expected sales, or no product has a preferred supplier.</p>
+        )}
+
         {poSuggestions.length > 0 && !poSuggestionsLoading && (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
@@ -302,6 +308,8 @@ export default function PurchaseOrders() {
                       <th>Avg Daily Sales</th>
                       <th>Avg Receipt (8wk)</th>
                       <th>Lead (d)</th>
+                      <th>In Stock</th>
+                      <th>On Order</th>
                       <th>Suggested Qty</th>
                     </tr>
                   </thead>
@@ -314,6 +322,8 @@ export default function PurchaseOrders() {
                         <td>{item.avg_daily_sales}</td>
                         <td>{item.avg_receipt_8wk}</td>
                         <td>{item.lead_time_days}</td>
+                        <td>{item.in_stock}</td>
+                        <td>{item.on_order}</td>
                         <td>
                           <input
                             type="number"

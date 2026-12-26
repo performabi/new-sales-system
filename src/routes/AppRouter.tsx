@@ -48,6 +48,7 @@ const StoreChecklists = page(() => import('../pages/app/StoreChecklists'));
 const CurrencyConfig = page(() => import('../pages/app/CurrencyConfig'));
 const CashbackConfig = page(() => import('../pages/app/CashbackConfig'));
 const DeviceSettings = page(() => import('../pages/app/DeviceSettings'));
+const ReceiptSettings = page(() => import('../pages/app/ReceiptSettings'));
 const LoyaltyCards = page(() => import('../pages/app/LoyaltyCards'));
 const LoyaltyNotifications = page(() => import('../pages/app/LoyaltyNotifications'));
 const Sales = page(() => import('../pages/app/Sales'));
@@ -270,6 +271,7 @@ export default function AppRouter() {
           <Route path="setup/currency-config" element={<CurrencyConfig />} />
           <Route path="setup/cashback-config" element={<CashbackConfig />} />
           <Route path="setup/devices" element={<DeviceSettings />} />
+          <Route path="setup/receipt" element={<ReceiptSettings />} />
           <Route path="loyalty-cards" element={<LoyaltyCards />} />
           <Route path="loyalty-notifications" element={<LoyaltyNotifications />} />
           <Route path="*" element={<AppCatchAll />} />

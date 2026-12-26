@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { desktop, type TillStatus } from '../../devices/desktop';
 import { useAppStore } from '../../store/appStore';
 import Modal from '../UI/Modal';
+import ConfirmDialog from '../UI/ConfirmDialog';
 
 const time = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never');
 
@@ -17,10 +18,11 @@ export default function TillStatusBar() {
   const busy = useAppStore((x) => x.basketTabs.some((t) => t.items.length > 0));
   const addToast = useAppStore((x) => x.addToast);
   const [updating, setUpdating] = useState(false);
+  const [asking, setAsking] = useState(false);
   if (!desktop || !s) return null;
 
   const update = async () => {
-    if (!window.confirm(`Install version ${s.update} now? The till closes and opens again by itself in a minute or two. Saved sales are kept.`)) return;
+    setAsking(false);
     setUpdating(true);
     const r = await desktop!.update!();
     if (!r.ok) { setUpdating(false); addToast('error', r.error || 'The update did not install'); }
@@ -41,12 +43,13 @@ export default function TillStatusBar() {
         </button>
       )}
       {s.update && desktop.update && (
-        <button className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.75rem', color: '#ffc857' }} disabled={updating || busy} title={busy ? 'Finish the open basket first' : undefined} onClick={update}>
+        <button className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.75rem', color: '#ffc857' }} disabled={updating || busy} title={busy ? 'Finish the open basket first' : undefined} onClick={() => setAsking(true)}>
           {updating ? 'Downloading update…' : `Update to ${s.update}`}
         </button>
       )}
       <span style={{ marginLeft: 'auto', opacity: 0.7 }}>Last sent {time(s.last_sync)} · Prices from {time(s.data_from)}</span>
       <button className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.75rem' }} disabled={s.syncing || s.revoked} onClick={async () => setS(await desktop!.syncNow())}>Send now</button>
+      {asking && <ConfirmDialog title={`Install version ${s.update} now?`} message="The till closes and opens again by itself in a minute or two. Saved sales are kept." confirmLabel="Install" onCancel={() => setAsking(false)} onConfirm={update} />}
       {problems && (
         <Modal isOpen onClose={() => setProblems(null)} title="Sales head office could not accept">
           <p style={{ marginBottom: '12px' }}>These sales are still saved on this till. Give this list to head office.</p>

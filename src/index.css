@@ -68,6 +68,7 @@
   --bg-sidebar-hover: rgba(255, 255, 255, 0.06);
   --bg-modal-overlay: rgba(10, 25, 41, 0.50);
   --bg-modal:        rgba(255, 255, 255, 0.75);
+  --bg-actions:      #ffffff;
   --bg-input:        rgba(255, 255, 255, 0.50);
   --bg-input-focus:  rgba(255, 255, 255, 0.80);
   --bg-primary:      #eef2f7;
@@ -135,6 +136,7 @@
   --bg-sidebar-hover: rgba(255, 255, 255, 0.04);
   --bg-modal-overlay: rgba(3, 8, 14, 0.80);
   --bg-modal:        rgba(13, 25, 41, 0.65);
+  --bg-actions:      #0a1220;
   --bg-input:        rgba(13, 25, 41, 0.50);
   --bg-input-focus:  rgba(18, 34, 56, 0.70);
   --bg-primary:      #0a1427;
@@ -503,7 +505,7 @@ a:hover { color: var(--primary-hover); }
   padding: 32px;
   width: 90%;
   max-width: 520px;
-  max-height: 90vh;
+  max-height: 96vh;
   overflow-y: auto;
   box-shadow: var(--shadow-lg);
   backdrop-filter: blur(20px);
@@ -882,6 +884,9 @@ a:hover { color: var(--primary-hover); }
 }
 
 /* Printing from the browser prints only the receipt */
+/* The main button stays in view when a keypad makes a window taller than the screen */
+.modal-actions { display: flex; gap: 10px; position: sticky; bottom: -32px; margin: 0 -4px -32px; padding: 8px 4px 16px; background: var(--bg-actions); }
+
 @media print {
   @page { size: 80mm auto; margin: 0; }
   body:has(#receipt-content) * { visibility: hidden; }

@@ -3,10 +3,11 @@ import { useAppStore } from '../../store/appStore';
 import { formatCurrency } from '../../lib/formatCurrency';
 import PinPrompt from '../../components/Pos/PinPrompt';
 import { deviceManager } from '../../devices/DeviceManager';
-import { buildReceiptLines, receiptNumber } from '../../devices/escpos';
+import { buildReceiptLines, receiptNumber, type ReceiptStore } from '../../devices/escpos';
 import { localToday } from '../../lib/math';
 import { apiFetch } from '../../lib/api';
 import RefundModal from '../../components/Pos/RefundModal';
+import ConfirmDialog from '../../components/UI/ConfirmDialog';
 
 export default function PosTransactions() {
   const storeId = sessionStorage.getItem('pos_store_id');
@@ -15,8 +16,13 @@ export default function PosTransactions() {
 
   const [selectedTx, setSelectedTx] = useState<any>(null);
   const [voiding, setVoiding] = useState(false);
+  const [confirmVoid, setConfirmVoid] = useState<string | null>(null);
   const [askManager, setAskManager] = useState<string | null>(null);
   const addToast = useAppStore((s) => s.addToast);
+  const [receiptStore, setReceiptStore] = useState<ReceiptStore>({ name: storeName });
+  useEffect(() => {
+    apiFetch(`/api/settings/receipt?store_id=${encodeURIComponent(storeId || '')}`).then((r) => (r.ok ? r.json() : null)).then((s) => { if (s?.name) setReceiptStore(s); }).catch(() => {});
+  }, [storeId]);
   const [refunding, setRefunding] = useState<any>(null);
   const [receiptNo, setReceiptNo] = useState('');
   const [dateFilter, setDateFilter] = useState(localToday());
@@ -42,11 +48,10 @@ export default function PosTransactions() {
     addToast('success', `${formatCurrency(-Number(refund.total_amount))} refunded`);
     if (storeId) fetchSaleTransactions(storeId, dateFilter);
     if (refund.payment_method === 'cash') { const p = await deviceManager.openDrawer(); if (p) addToast('error', `Cash drawer: ${p}`); }
-    if (deviceManager.canPrint) { const p = await deviceManager.print(buildReceiptLines(refund, { name: storeName })); if (p) addToast('error', `Printer: ${p}`); }
+    if (deviceManager.canPrint) { const p = await deviceManager.print(buildReceiptLines(refund, receiptStore)); if (p) addToast('error', `Printer: ${p}`); }
   };
 
   const handleVoid = async (txId: string, pin?: string) => {
-    if (!pin && !window.confirm('Void this sale? Stock and loyalty cashback go back to how they were.')) return;
     setVoiding(true);
     const result = await voidSale(txId, pin);
     setVoiding(false);
@@ -122,11 +127,11 @@ export default function PosTransactions() {
                       {tx.status === 'completed' && !tx.refund_of && (
                         <button className="btn btn-ghost" style={{ fontSize: '0.75rem', padding: '4px 10px' }} onClick={(e) => { e.stopPropagation(); void openRefund(tx.client_sale_id || tx.transaction_id); }}>Refund</button>
                       )}
-                      {tx.status === 'completed' && !tx.refund_of && (
+                      {tx.status === 'completed' && !tx.refund_of && !tx.has_refund && (
                         <button
                           className="btn btn-ghost"
                           style={{ fontSize: '0.75rem', padding: '4px 10px', color: 'var(--error)' }}
-                          onClick={(e) => { e.stopPropagation(); handleVoid(tx.transaction_id); }}
+                          onClick={(e) => { e.stopPropagation(); setConfirmVoid(tx.transaction_id); }}
                           disabled={voiding}
                         >
                           Void
@@ -141,6 +146,9 @@ export default function PosTransactions() {
         </div>
       )}
 
+      {confirmVoid && <ConfirmDialog title="Void This Sale?" message="Stock and loyalty cashback go back to how they were." confirmLabel="Void Sale"
+        onCancel={() => setConfirmVoid(null)} onConfirm={() => { const id = confirmVoid; setConfirmVoid(null); void handleVoid(id); }} />}
+
       <PinPrompt isOpen={!!askManager} onClose={() => setAskManager(null)} title="Manager PIN to void this sale"
         onSuccess={(_u, pin) => { const id = askManager!; setAskManager(null); void handleVoid(id, pin); }} />
 
@@ -150,7 +158,7 @@ export default function PosTransactions() {
         <div className="card" style={{ marginTop: '16px', padding: '16px' }}>
           {deviceManager.canPrint && (
             <button className="btn btn-ghost btn-sm" style={{ float: 'right' }} onClick={async () => {
-              const problem = await deviceManager.print(buildReceiptLines(selectedTx, { name: storeName }));
+              const problem = await deviceManager.print(buildReceiptLines(selectedTx, receiptStore));
               if (problem) addToast('error', `Printer: ${problem}`);
             }}>Reprint</button>
           )}

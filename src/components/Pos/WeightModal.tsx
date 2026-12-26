@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import Modal from '../UI/Modal';
+import NumPad from './NumPad';
 import { useDevices } from '../../devices/useDevices';
 import { deviceManager } from '../../devices/DeviceManager';
-import { qtyPriceTotal, round3 } from '../../lib/math';
+import { cleanNumber, qtyPriceTotal, round3 } from '../../lib/math';
 import type { Plu } from '../../types';
 
 interface WeightModalProps {
@@ -18,6 +19,7 @@ export default function WeightModal({ plu, pricePerKg, currencySymbol, onConfirm
   const { scale } = useDevices();
   const [manual, setManual] = useState('');
   const scaleOn = !!deviceManager.getConfig()?.scale?.enabled;
+  const [padOpen, setPadOpen] = useState(!scaleOn);
 
   const typed = manual.trim() !== '';
   const live = scale.link === 'connected' ? scale.weight : null;
@@ -49,12 +51,13 @@ export default function WeightModal({ plu, pricePerKg, currencySymbol, onConfirm
         )}
         <p role="status" style={{ textAlign: 'center', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '16px' }}>{hint}</p>
         <label style={{ fontSize: '0.85rem', display: 'block', marginBottom: '6px' }} htmlFor="manual-kg">Type weight (kg)</label>
-        <input id="manual-kg" className="form-input" type="number" step="0.001" min="0" max="1000" placeholder="0.000" value={manual}
-          autoFocus={!scaleOn} onChange={(e) => setManual(e.target.value)} style={{ width: '100%', fontFamily: 'monospace', marginBottom: '16px' }} />
+        <input id="manual-kg" className="form-input" type="text" inputMode="none" autoComplete="off" placeholder="0.000" value={manual} onClick={() => setPadOpen(true)}
+          autoFocus={!scaleOn} onChange={(e) => setManual(cleanNumber(e.target.value, 3))} style={{ width: '100%', fontFamily: 'monospace', fontSize: '1.2rem', textAlign: 'right' }} />
+        {padOpen ? <NumPad value={manual} onChange={setManual} decimals={3} label="Weight keypad" /> : <div style={{ marginBottom: '16px' }} />}
         <div style={{ textAlign: 'center', marginBottom: '20px', fontSize: '1.6rem', fontWeight: 700, fontFamily: 'monospace' }}>
           {currencySymbol}{qtyPriceTotal(kg, pricePerKg).toFixed(2)}
         </div>
-        <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+        <div className="modal-actions" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel</button>
           <button type="submit" className="btn btn-primary" disabled={!canConfirm}>Add to Basket</button>
         </div>

@@ -66,6 +66,7 @@ const SECTIONS: Section[] = [
       { path: '/app/setup/currency-config', icon: '💷', label: 'Currency' },
       { path: '/app/setup/cashback-config', icon: '💰', label: 'Cashback' },
       { path: '/app/setup/devices', icon: '🖨️', label: 'Devices' },
+      { path: '/app/setup/receipt', icon: '🧾', label: 'Receipt' },
       { path: '/app/setup/scale-labels', icon: '🔖', label: 'Scale Labels' },
     ],
   },

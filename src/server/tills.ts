@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import { getAdminClient, HttpError, isPosLoginThrottled, recordPosAttempt, requestIp, sha256, type AuthEnv } from './apiAuth.js';
 import { assertTenant, type Actor } from './access.js';
 import { tillRelease } from './platform.js';
-import { labelFormat } from './shop.js';
+import { labelFormat, receiptDesign } from './shop.js';
 
 export const DEVICE_KINDS = ['scale', 'printer', 'drawer', 'scanner'] as const;
 type Kind = (typeof DEVICE_KINDS)[number];
@@ -161,7 +161,7 @@ async function bundle(env: AuthEnv, actor: Actor) {
   return {
     fetched_at: new Date().toISOString(),
     tenant: { name: tenant.name, slug: tenant.slug, schema: actor.schema },
-    store, plu, categories, users, scheduled, cards, devices, label, update,
+    store: { ...store, ...(await receiptDesign(env, actor.schema, storeId)) }, plu, categories, users, scheduled, cards, devices, label, update,
     currency: setting('currency') || { symbol: '£', code: 'GBP', notes: [50, 20, 10, 5], coins: [2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01] },
     cashback_percent: setting('loyalty_cashback_percent')?.percent ?? 0,
   };

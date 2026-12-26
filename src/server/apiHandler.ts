@@ -11,7 +11,7 @@ import { changeOwnPassword, findLogin, forgotPassword, myAccess, passwordWasChan
 import { ALLERGENS } from '../lib/allergens.js';
 import { recordError } from './errors.js';
 import { audit, handlePlatform, type Admin } from './platform.js';
-import { handleShop } from './shop.js';
+import { handleShop, receiptDesign } from './shop.js';
 import { toCsv, toPdf } from './reportOutput.js';
 import { BUSINESS_TZ, dayStart, dayEnd, isDay, localDate, localDateTime } from './dates.js';
 
@@ -523,6 +523,27 @@ export default async function handler(req: any, res: any) {
         }
       }
 
+      // What is already on the shelf, and what is already coming
+      const stockMap = new Map<string, number>();
+      for (let from = 0; ; from += 1000) {
+        const { data: page, error } = await supabaseAdmin.from('inventory').select('plu_id, stock_quantity').eq('store_id', store_id).order('product_id').range(from, from + 999);
+        if (error) return res.status(400).json({ error: error.message });
+        for (const r of page || []) if (r.plu_id) stockMap.set(r.plu_id, (stockMap.get(r.plu_id) ?? 0) + Math.max(0, Number(r.stock_quantity) || 0));
+        if (!page || page.length < 1000) break;
+      }
+      // Drafts and unfinished orders from the last 4 weeks. Older ones are taken as never coming.
+      const onOrderMap = new Map<string, number>();
+      const openSince = new Date(now.getTime() - 28 * 24 * 60 * 60 * 1000).toISOString();
+      for (let from = 0; ; from += 1000) {
+        const { data: page, error } = await supabaseAdmin.from('purchase_order_items')
+          .select('po_item_id, plu_id, quantity_ordered, quantity_received, purchase_orders!inner(store_id, status, created_at)')
+          .eq('purchase_orders.store_id', store_id).in('purchase_orders.status', ['draft', 'ordered', 'partially_received'])
+          .gte('purchase_orders.created_at', openSince).order('po_item_id').range(from, from + 999);
+        if (error) return res.status(400).json({ error: error.message });
+        for (const r of page || []) onOrderMap.set(r.plu_id, (onOrderMap.get(r.plu_id) ?? 0) + Math.max(0, Number(r.quantity_ordered) - Number(r.quantity_received || 0)));
+        if (!page || page.length < 1000) break;
+      }
+
       const supplierGroups = new Map<string, { supplier_id: string; supplier_name: string; items: any[]; total_cost: number }>();
 
       for (const sp of supplierProducts) {
@@ -542,6 +563,10 @@ export default async function handler(req: any, res: any) {
           suggestedQty = Math.ceil(avgReceipt8wk);
         }
 
+        // Order only what is missing from that level
+        const inStock = stockMap.get(sp.plu_id) ?? 0;
+        const onOrder = onOrderMap.get(sp.plu_id) ?? 0;
+        suggestedQty = Math.ceil(Math.round((suggestedQty - inStock - onOrder) * 1000) / 1000);
         if (suggestedQty <= 0) continue;
 
         const group = supplierGroups.get(supplier.supplier_id) ?? {
@@ -559,6 +584,8 @@ export default async function handler(req: any, res: any) {
           avg_receipt_8wk: Math.round(avgReceipt8wk * 100) / 100,
           avg_daily_sales: Math.round(avgDailySales * 100) / 100,
           lead_time_days: sp.lead_time_days,
+          in_stock: Math.round(inStock * 1000) / 1000,
+          on_order: Math.round(onOrder * 1000) / 1000,
           supplier_sku: sp.supplier_sku ?? undefined,
           suggested_qty: suggestedQty,
         });
@@ -737,10 +764,11 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    // Settings: what goes at the top of a receipt
+    // Settings: what goes at the top and bottom of a receipt
     if (path[0] === 'settings' && path[1] === 'receipt' && method === 'GET') {
-      const { data } = await supabaseAdmin.from('stores').select('name, address, postcode, vat_number').eq('store_id', scopeStore(actor!, req.query.store_id)).maybeSingle();
-      return res.json(data || {});
+      const sid = scopeStore(actor!, req.query.store_id);
+      const { data } = await supabaseAdmin.from('stores').select('name, address, postcode, vat_number').eq('store_id', sid).maybeSingle();
+      return res.json(data ? { ...data, ...(await receiptDesign(env, actor!.schema, sid!)) } : {});
     }
 
     // Loyalty Cards: list
@@ -828,6 +856,16 @@ export default async function handler(req: any, res: any) {
 
     // Sales: list
     if (path[0] === 'sales' && method === 'GET') {
+      // A refunded sale cannot be voided, so say which ones have been (the refund may be from another day)
+      const markRefunded = async (rows: any[] | null) => {
+        const ids = (rows || []).filter((r) => !r.refund_of).map((r) => r.transaction_id);
+        const done = new Set<string>();
+        for (let i = 0; i < ids.length; i += 100) {
+          const { data } = await supabaseAdmin.from('sales_transactions').select('refund_of').in('refund_of', ids.slice(i, i + 100));
+          for (const r of data || []) done.add(r.refund_of);
+        }
+        return (rows || []).map((r) => (done.has(r.transaction_id) ? { ...r, has_refund: true } : r));
+      };
       let query = supabaseAdmin.from('sales_transactions').select('*, sale_items(*)').order('created_at', { ascending: false }).order('transaction_id');
       const storeId = scopeStore(actor!, req.query.store_id);
       if (storeId) query = query.eq('store_id', storeId);
@@ -840,11 +878,11 @@ export default async function handler(req: any, res: any) {
         const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 100)); const from = Math.max(0, Number(req.query.offset) || 0);
         const { data, error } = await query.range(from, from + limit - 1);
         if (error) return res.status(400).json({ error: error.message });
-        return res.json(data);
+        return res.json(await markRefunded(data));
       }
       const { data, error } = await fetchAll(query);
       if (error) return res.status(400).json({ error: error.message });
-      return res.json(data);
+      return res.json(await markRefunded(data));
     }
 
     // Sales: void. A manager, or staff with a manager's PIN.

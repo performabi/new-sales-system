@@ -208,6 +208,8 @@ export interface SuggestionItem {
   avg_receipt_8wk: number;
   avg_daily_sales: number;
   lead_time_days: number;
+  in_stock: number;
+  on_order: number;
   supplier_sku?: string;
   suggested_qty: number;
 }

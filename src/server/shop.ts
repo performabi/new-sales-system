@@ -4,6 +4,7 @@ import { isManager, scopeStore, staffByPin, type Actor, type PinUser } from './a
 import { checkPlanLimit } from './platform.js';
 import { ALLERGENS } from '../lib/allergens.js';
 import { DEFAULT_LABEL, labelFormatProblem } from '../lib/scaleLabel.js';
+import { cleanDesign, EMPTY_DESIGN, type ReceiptDesign } from '../lib/receiptDesign.js';
 
 const must = <T,>(r: { data: T; error: any }): T => { if (r.error) throw new HttpError(400, r.error.message); return r.data; };
 
@@ -21,6 +22,11 @@ const money = (v: unknown) => { const n = Number(v); if (v === '' || v == null |
 export async function labelFormat(env: AuthEnv, schema: string) {
   const { data } = await getAdminClient(env, schema).from('system_settings').select('value').eq('key', 'scale_label').maybeSingle();
   return { ...DEFAULT_LABEL, ...(data?.value || {}) };
+}
+
+export async function receiptDesign(env: AuthEnv, schema: string, storeId: string): Promise<ReceiptDesign> {
+  const { data } = await getAdminClient(env, schema).from('system_settings').select('value').eq('key', `receipt:${storeId}`).maybeSingle();
+  return { ...EMPTY_DESIGN, ...(data?.value || {}) };
 }
 
 export async function handleShop(env: AuthEnv, req: any, res: any, actor: Actor, path: string[], method: string, body: any): Promise<boolean> {
@@ -90,6 +96,17 @@ export async function handleShop(env: AuthEnv, req: any, res: any, actor: Actor,
       if (error) throw new HttpError(400, error.message);
       return done(data);
     }
+  }
+
+  // ---------------- receipt header and footer ----------------
+  if (route === 'settings/receipt' && method === 'PUT') {
+    const value = cleanDesign(body);
+    if ('error' in value) throw new HttpError(400, value.error);
+    const all = must(await db.from('stores').select('store_id')) as any[];
+    const to = body.all_stores ? all : all.filter((s) => s.store_id === body.store_id);
+    if (!to.length) throw new HttpError(404, 'Store not found');
+    must(await db.from('system_settings').upsert(to.map((s) => ({ key: `receipt:${s.store_id}`, value, updated_at: new Date().toISOString() })), { onConflict: 'key' }));
+    return done(value);
   }
 
   // ---------------- scale labels ----------------

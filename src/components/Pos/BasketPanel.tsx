@@ -1,7 +1,12 @@
+import { useState } from 'react';
 import { useAppStore } from '../../store/appStore';
 import { basketTotals, qtyPriceTotal } from '../../lib/math';
 import { getCurrencySymbol } from '../../lib/formatCurrency';
 import PinPrompt from './PinPrompt';
+import NumPad from './NumPad';
+import { cleanNumber } from '../../lib/math';
+import ConfirmDialog from '../UI/ConfirmDialog';
+import Modal from '../UI/Modal';
 
 interface BasketPanelProps {
   onFinalise: () => void;
@@ -14,7 +19,34 @@ interface BasketPanelProps {
   currencySymbol?: string;
 }
 
+/** Cashback to spend, typed on the keypad or a keyboard. */
+function DiscountInput({ value, max, onChange }: { value: number; max: number; onChange: (v: number) => void }) {
+  const [typed, setTyped] = useState('');
+  const [open, setOpen] = useState(false);
+  const shown = Number(typed || 0) === value ? typed : value ? String(value) : '';
+  const set = (raw: string) => {
+    const t = cleanNumber(raw, 2);
+    const over = Number(t) > max;
+    setTyped(over ? String(max) : t);
+    onChange(Math.max(0, over ? max : Number(t) || 0));
+  };
+  return (
+    <>
+      <input type="text" inputMode="none" autoComplete="off" aria-label="Cashback to use" placeholder="0" value={shown} onClick={() => setOpen(!open)} onChange={(e) => set(e.target.value)}
+        style={{ width: '80px', padding: '4px 8px', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: '#fff', fontFamily: 'monospace' }} />
+      {open && (
+        <Modal isOpen onClose={() => setOpen(false)} title="Cashback to Use">
+          <p style={{ textAlign: 'center', fontSize: '1.6rem', fontFamily: 'monospace' }}>{shown || '0'}</p>
+          <NumPad value={shown} onChange={set} decimals={2} label="Cashback keypad" />
+          <button type="button" className="btn btn-primary" style={{ width: '100%', marginTop: '10px' }} onClick={() => setOpen(false)}>Done</button>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPinPrompt, pinTitle, onPinSuccess, onClosePin, currencySymbol = getCurrencySymbol() }: BasketPanelProps) {
+  const [clearing, setClearing] = useState<string | null>(null);
   const basketTabs = useAppStore((s) => s.basketTabs);
   const activeTabId = useAppStore((s) => s.activeTabId);
   const switchBasket = useAppStore((s) => s.switchBasket);
@@ -47,7 +79,7 @@ export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPi
               className="btn btn-ghost"
               style={{ padding: '2px 6px', fontSize: '0.7rem', color: 'var(--error)', opacity: 0.6 }}
               aria-label={`Close ${tab.staffName}'s basket`}
-              onClick={() => { if (!tab.items.length || window.confirm(`Clear ${tab.staffName}'s basket?`)) closeBasket(tab.tabId); }}
+              onClick={() => { if (tab.items.length) setClearing(tab.tabId); else closeBasket(tab.tabId); }}
             >
               ✕
             </button>
@@ -143,15 +175,7 @@ export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPi
             <div>Cashback: {currencySymbol}{activeTab.loyaltyCashback.toFixed(2)}</div>
             <div style={{ marginTop: '4px', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span>Discount:</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                max={Math.min(subtotal, activeTab.loyaltyCashback)}
-                value={discount}
-                onChange={(e) => setBasketDiscount(activeTab.tabId, Math.min(activeTab.loyaltyCashback, subtotal, Math.max(0, Number(e.target.value) || 0)))}
-                style={{ width: '80px', padding: '4px 8px', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: '#fff', fontFamily: 'monospace' }}
-              />
+              <DiscountInput key={activeTab.tabId} value={discount} max={Math.min(subtotal, activeTab.loyaltyCashback)} onChange={(v) => setBasketDiscount(activeTab.tabId, v)} />
               <span>max {currencySymbol}{activeTab.loyaltyCashback.toFixed(2)}</span>
             </div>
           </div>
@@ -176,6 +200,8 @@ export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPi
         )}
       </div>
 
+      {clearing && <ConfirmDialog title="Clear This Basket?" message="Everything in it is removed." confirmLabel="Clear Basket"
+        onCancel={() => setClearing(null)} onConfirm={() => { closeBasket(clearing); setClearing(null); }} />}
       <PinPrompt isOpen={showPinPrompt} onClose={onClosePin} onSuccess={onPinSuccess} title={pinTitle} />
     </div>
   );

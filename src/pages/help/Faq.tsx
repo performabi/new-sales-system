@@ -29,6 +29,10 @@ const SECTIONS: Section[] = [
         a: 'Check you are typing the exact PIN set for your user account in Head Office (Setup → Users). PINs are unique within your company, and another company using the same digits makes no difference. After too many wrong PINs the till stops accepting them for a while to prevent guessing. Wait for the time shown, then try again.',
       },
       {
+        q: 'How long should a PIN be?',
+        a: 'Staff PINs are 4 to 8 digits. Manager and admin PINs must be at least 6 digits when they are set or changed, because they approve refunds and voids.',
+      },
+      {
         q: 'How do I change my PIN?',
         a: 'A tenant admin can update a user PIN from Head Office (Setup → Users → edit the user). PINs are stored salted and hashed; they are never shown in plain text.',
       },
@@ -54,6 +58,16 @@ const SECTIONS: Section[] = [
       {
         q: 'How do I weigh a product sold by weight?',
         a: 'Products marked "sold by weight" (uses_scale) open the Weigh Item window instead of being added directly. Connect the scale (see Peripherals), confirm a stable reading, and press Add to Basket. The price is calculated as price per kg × weight, and the weight becomes the line quantity.',
+      },
+      {
+        q: 'Can I type numbers without a keyboard?',
+        a: 'Yes. The till has on-screen keypads for PINs, typed weights, cash given, cash-up counts and floats, money taken out or put in, refund and goods-in quantities, cashback to use, and loyalty card numbers. A keyboard, barcode scanner and scale still work as before.',
+        steps: [
+          'Weight: the keypad is shown when no scale is set up. With a scale, tap the weight box to open it.',
+          'Cash given: tap the box to clear it and open the keypad, or use Exact, 5, 10, 20 or 50.',
+          'Cash-up: tap a note or coin box, then type how many.',
+          'Loyalty card: press LC-, type the date, press the dash, then type the last numbers.',
+        ],
       },
       {
         q: 'How do I apply a barcode scan?',
@@ -106,8 +120,20 @@ const SECTIONS: Section[] = [
         a: 'Press Allergens at the top of the till and search for the product. "None recorded" means nobody has listed any. It does not mean the product is safe. Head Office sets allergens in PLU, on each product.',
       },
       {
+        q: 'How do I record the allergens in a product?',
+        a: 'In Head Office open PLU, edit the product, tick its allergens and save. Take them from the product label or the supplier specification, never from memory, and check them again when a recipe or supplier changes.',
+      },
+      {
         q: 'How do I void a sale?',
-        a: 'Open Transactions on the terminal, find the sale and choose Void. Staff need a manager to type their PIN. Stock and loyalty cashback go back to how they were. Voiding cancels the whole sale and needs the internet. To give back part of a sale, use Refund.',
+        a: 'Open Transactions on the till, find the sale, press Void and then Void Sale to confirm. Staff need a manager to type their PIN. Stock and loyalty cashback go back to how they were. Voiding cancels the whole sale and needs the internet. To give back part of a sale, use Refund.',
+      },
+      {
+        q: 'Why is there no Void button on a sale?',
+        a: 'A sale cannot be voided once any part of it has been refunded, or if it is already void. Refunds cannot be voided either. To give back the rest of a partly refunded sale, use Refund.',
+      },
+      {
+        q: 'How do I clear a basket?',
+        a: 'Press the cross next to the name on the basket tab. If the basket has items, the till asks you to confirm with Clear Basket.',
       },
     ],
   },
@@ -118,7 +144,18 @@ const SECTIONS: Section[] = [
     articles: [
       {
         q: 'How do I create a purchase order?',
-        a: 'Go to Head Office → Purchase Orders → Create. Choose the store and supplier, expected delivery date, and line items with unit cost. You can also use "Suggestions" to auto-generate a draft based on the last 7 days of sales and average receipts over 8 weeks.',
+        a: 'Go to Head Office → Purchase Orders → Create. Choose the store and supplier, expected delivery date, and line items with unit cost. You can also use "Suggestions" to auto-generate a draft based on the last 7 days of sales and average receipts over 8 weeks, less what you have in stock and on open orders from the last 4 weeks.',
+      },
+      {
+        q: 'How are suggested order quantities worked out?',
+        a: 'For each product with a preferred supplier, the till takes the higher of two numbers: the average delivery over the last 8 weeks, and the average daily sales over the last 7 days multiplied by the supplier lead time. It then takes away what is in stock and what is already on order. Products already covered are left out.',
+        steps: [
+          'Set a preferred supplier, cost price and lead time in Setup, then Suppliers.',
+          'Open Purchase Orders, choose the store and press Generate Suggestions.',
+          'Check the In Stock and On Order columns, and change any quantity you want.',
+          'Press Create Draft PO, check the draft, then lock it to make it an order.',
+          'Drafts and unfinished orders count as on order for 4 weeks. Keep stock figures accurate so the suggestions stay useful.',
+        ],
       },
       {
         q: 'What does locking a purchase order do?',
@@ -147,6 +184,17 @@ const SECTIONS: Section[] = [
     title: 'Head Office',
     icon: '🏢',
     articles: [
+      {
+        q: 'How do I put our logo and messages on the receipt?',
+        a: 'In Head Office open Setup, then Receipt. Each store can have a picture and up to 6 lines of text at the top and at the bottom.',
+        steps: [
+          'Choose the store.',
+          'Type the header and footer text. A footer message replaces "Thank you for your custom!".',
+          'Choose a PNG or JPG picture if you want one. It is made black and white, up to 384 by 160 dots, so a simple logo on a white background looks best.',
+          'Check the preview, tick "Use this for all stores" if wanted, and press Save Receipt.',
+          'Tills pick it up within a few minutes. Open the till again, or press Send now on the installed till, then print a test receipt.',
+        ],
+      },
       {
         q: 'How do I add a new product (PLU)?',
         a: 'Head Office → PLU → Add. Enter the PLU number (must be unique), name, category, VAT class, an optional EAN barcode, a head-office price, and per-store prices if they differ. Toggle "sold by weight" for scale products. Every change is recorded in the Logbook.',

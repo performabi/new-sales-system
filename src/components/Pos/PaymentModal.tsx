@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import Modal from '../UI/Modal';
+import NumPad from './NumPad';
+import { cleanNumber } from '../../lib/math';
 
 interface PaymentModalProps {
   onClose: () => void;
@@ -23,6 +25,7 @@ export default function PaymentModal({ onClose, onPay, total, currencySymbol }: 
   const [note, setNote] = useState('');
   const [tendered, setTendered] = useState(total.toFixed(2));
   const [submitting, setSubmitting] = useState(false);
+  const [padOpen, setPadOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const cash = Number(tendered) || 0;
@@ -41,11 +44,11 @@ export default function PaymentModal({ onClose, onPay, total, currencySymbol }: 
   return (
     <Modal isOpen onClose={submitting ? () => {} : onClose} title="Payment">
       <form style={{ minWidth: '320px' }} onSubmit={submit}>
-        <div style={{ textAlign: 'center', marginBottom: '20px' }}>
+        <div style={{ textAlign: 'center', marginBottom: padOpen ? '8px' : '20px' }}>
           <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>Total Due</div>
-          <div style={{ fontSize: '2.5rem', fontWeight: 700, fontFamily: 'monospace', color: 'var(--accent)' }}>{currencySymbol}{total.toFixed(2)}</div>
+          <div style={{ fontSize: padOpen ? '1.7rem' : '2.5rem', fontWeight: 700, fontFamily: 'monospace', color: 'var(--accent)' }}>{currencySymbol}{total.toFixed(2)}</div>
         </div>
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }} role="group" aria-label="Payment method">
+        <div style={{ display: 'flex', gap: '8px', marginBottom: padOpen ? '8px' : '16px' }} role="group" aria-label="Payment method">
           {METHODS.map((o) => (
             <button key={o.value} type="button" aria-pressed={method === o.value} className={`btn ${method === o.value ? 'btn-primary' : 'btn-ghost'}`}
               style={{ flex: 1, fontSize: '0.8rem' }} onClick={() => setMethod(o.value)}>{o.label}</button>
@@ -59,8 +62,8 @@ export default function PaymentModal({ onClose, onPay, total, currencySymbol }: 
         {method === 'cash' && (
           <div style={{ marginBottom: '16px' }}>
             <label htmlFor="tendered" style={{ fontSize: '0.85rem', display: 'block', marginBottom: '6px' }}>Cash given</label>
-            <input id="tendered" type="number" step="0.01" min="0" value={tendered} autoFocus onFocus={(e) => e.target.select()}
-              onChange={(e) => setTendered(e.target.value)} style={{ ...field, fontFamily: 'monospace', fontSize: '1.2rem', textAlign: 'right' }} />
+            <input id="tendered" type="text" inputMode="none" autoComplete="off" value={tendered} onClick={() => { if (!padOpen) { setPadOpen(true); setTendered(''); } }} autoFocus onFocus={(e) => e.target.select()}
+              onChange={(e) => setTendered(cleanNumber(e.target.value, 2))} style={{ ...field, fontFamily: 'monospace', fontSize: '1.2rem', textAlign: 'right' }} />
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '6px', marginTop: '8px' }}>
               <button type="button" className="btn btn-ghost" style={{ fontSize: '0.8rem', padding: '8px' }} onClick={() => setTendered(total.toFixed(2))}>Exact</button>
               {[5, 10, 20, 50].map((v) => (
@@ -70,14 +73,19 @@ export default function PaymentModal({ onClose, onPay, total, currencySymbol }: 
             <div style={{ textAlign: 'right', marginTop: '8px', fontSize: '1.1rem', fontWeight: 700, color: change < 0 ? 'var(--error)' : 'var(--accent)' }}>
               {change < 0 ? `${currencySymbol}${(-change).toFixed(2)} short` : `Change ${currencySymbol}${change.toFixed(2)}`}
             </div>
+            {padOpen && <NumPad value={tendered} onChange={setTendered} decimals={2} label="Cash keypad" />}
           </div>
         )}
+        {!(padOpen && method === 'cash') && <>
         <label htmlFor="pay-note" style={{ fontSize: '0.85rem', display: 'block', marginBottom: '6px' }}>Note (optional)</label>
         <input id="pay-note" type="text" value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} style={{ ...field, marginBottom: '16px' }} />
+        </>}
         {error && <p role="alert" style={{ color: 'var(--error)', marginBottom: '12px' }}>{error}</p>}
+        <div className="modal-actions">
         <button type="submit" className="btn btn-primary" style={{ width: '100%', padding: '14px', fontSize: '1.1rem' }} disabled={submitting || (method === 'cash' && change < 0)}>
           {submitting ? 'Saving…' : `Confirm Payment ${currencySymbol}${total.toFixed(2)}`}
         </button>
+        </div>
       </form>
     </Modal>
   );

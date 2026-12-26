@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
 import PinPrompt from '../../components/Pos/PinPrompt';
+import NumPad from '../../components/Pos/NumPad';
+import { cleanNumber } from '../../lib/math';
 
 export default function GoodsIn() {
   const { pendingPOs, pendingPOsLoading, fetchPendingPOs, receiveDelivery } = useAppStore();
@@ -9,7 +11,8 @@ export default function GoodsIn() {
   const storeName = sessionStorage.getItem('pos_store_name') || 'Store';
 
   const [selectedPO, setSelectedPO] = useState<string | null>(null);
-  const [receivedQty, setReceivedQty] = useState<Record<string, number>>({});
+  const [receivedQty, setReceivedQty] = useState<Record<string, string>>({});
+  const [active, setActive] = useState<string | null>(null); // the line the keypad types into
   const [deliveredDate, setDeliveredDate] = useState('');
   const [batch, setBatch] = useState<Record<string, { code?: string; use_by?: string }>>({});
   const [error, setError] = useState<string | null>(null);
@@ -27,6 +30,7 @@ export default function GoodsIn() {
 
   const handleSelectPO = (poId: string) => {
     setSelectedPO(poId);
+    setActive(null);
     setReceivedQty({});
     setBatch({});
     setError(null);
@@ -34,15 +38,15 @@ export default function GoodsIn() {
   };
 
   const handleQtyChange = (pluId: string, max: number, val: string) => {
-    const parsed = Math.min(max, Math.max(0, parseFloat(val) || 0));
-    setReceivedQty((prev) => ({ ...prev, [pluId]: parsed }));
+    const typed = cleanNumber(val, 3);
+    setReceivedQty((prev) => ({ ...prev, [pluId]: Number(typed) > max ? String(Math.max(0, max)) : typed }));
   };
 
   const submit = async (pin: string) => {
     if (!selectedPO) return;
     const items = Object.entries(receivedQty)
-      .filter(([, qty]) => qty > 0)
-      .map(([plu_id, qty_received]) => ({ plu_id, qty_received, batch_code: batch[plu_id]?.code?.trim() || undefined, use_by: batch[plu_id]?.use_by || undefined }));
+      .filter(([, qty]) => Number(qty) > 0)
+      .map(([plu_id, qty]) => ({ plu_id, qty_received: Number(qty), batch_code: batch[plu_id]?.code?.trim() || undefined, use_by: batch[plu_id]?.use_by || undefined }));
     if (items.length === 0) return;
     setSubmitting(true);
     const { error } = await receiveDelivery(selectedPO, items, pin, deliveredDate || undefined);
@@ -142,10 +146,11 @@ export default function GoodsIn() {
                       <td>
                         <input
                           className="form-input"
-                          type="number"
-                          min={0}
-                          step="0.001"
-                          max={item.quantity_ordered - (item.quantity_received || 0)}
+                          type="text"
+                          inputMode="none"
+                          autoComplete="off"
+                          aria-label={`Quantity received of ${item.plu?.name}`}
+                          onFocus={() => setActive(item.plu_id)}
                           style={{ width: '70px', padding: '4px 8px' }}
                           value={receivedQty[item.plu_id] ?? ''}
                           onChange={(e) => handleQtyChange(item.plu_id, item.quantity_ordered - (item.quantity_received || 0), e.target.value)}
@@ -158,13 +163,18 @@ export default function GoodsIn() {
                   ))}
                 </tbody>
               </table>
+              {active && (() => {
+                const line = openItems.find((i: any) => i.plu_id === active);
+                return line ? (<><p style={{ textAlign: 'center', marginTop: '10px' }}>Quantity of {line.plu?.name}</p>
+                  <NumPad value={receivedQty[active] ?? ''} decimals={3} label="Quantity keypad" onChange={(v) => handleQtyChange(active, line.quantity_ordered - (line.quantity_received || 0), v)} /></>) : null;
+              })()}
 
               {error && <p role="alert" style={{ color: 'var(--error)', marginTop: '12px' }}>{error}</p>}
               <button
                 className="btn btn-primary"
                 style={{ marginTop: '16px', width: '100%' }}
                 onClick={() => setShowPin(true)}
-                disabled={submitting || Object.values(receivedQty).every((q) => !q || q === 0)}
+                disabled={submitting || Object.values(receivedQty).every((q) => !(Number(q) > 0))}
               >
                 {submitting ? 'Processing…' : 'Confirm Receive'}
               </button>

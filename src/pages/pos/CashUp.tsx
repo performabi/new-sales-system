@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../../lib/api';
 import { formatCurrency, getCurrencySymbol } from '../../lib/formatCurrency';
-import { round2 } from '../../lib/math';
+import { cleanNumber, round2 } from '../../lib/math';
 import { useAppStore } from '../../store/appStore';
 import { deviceManager } from '../../devices/DeviceManager';
 import { buildCashUpLines } from '../../devices/escpos';
 import Modal from '../../components/UI/Modal';
 import PinPrompt from '../../components/Pos/PinPrompt';
+import NumPad from '../../components/Pos/NumPad';
 
 interface Figures { sales_count: number; refund_count: number; void_count: number; refunds: number; net_sales: number; cash: number; card: number; transfer: number; late_voids: number; float_start: number; first_time: boolean; since: string; expected_cash: number; movement_total: number; movements: Array<{ amount: number; reason: string; by: string; at: string }> }
 
@@ -26,6 +27,7 @@ export default function CashUp() {
   const [count, setCount] = useState<Record<string, string>>({});
   const [floatStart, setFloatStart] = useState('');
   const [floatLeft, setFloatLeft] = useState('');
+  const [active, setActive] = useState<string | null>(null); // the box the keypad types into
   const [note, setNote] = useState('');
   const [askPin, setAskPin] = useState<'close' | 'move' | null>(null);
   const [move, setMove] = useState<{ out: boolean; amount: string; reason: string } | null>(null);
@@ -94,15 +96,17 @@ export default function CashUp() {
               {values.map((v) => (
                 <label key={v} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ width: '46px', textAlign: 'right', fontWeight: 600 }}>{v >= 1 ? `${getCurrencySymbol()}${v}` : `${Math.round(v * 100)}p`}</span>
-                  <input className="form-input" style={{ width: '100%', minWidth: 0 }} type="number" min="0" step="1" inputMode="numeric" placeholder="0" aria-label={`How many ${v >= 1 ? `${getCurrencySymbol()}${v}` : `${Math.round(v * 100)}p`}`} value={count[v] ?? ''} onChange={(e) => setCount({ ...count, [v]: e.target.value })} />
+                  <input className="form-input" style={{ width: '100%', minWidth: 0 }} type="text" inputMode="none" autoComplete="off" placeholder="0" onFocus={() => setActive(String(v))} aria-label={`How many ${v >= 1 ? `${getCurrencySymbol()}${v}` : `${Math.round(v * 100)}p`}`} value={count[v] ?? ''} onChange={(e) => setCount({ ...count, [v]: cleanNumber(e.target.value) })} />
                 </label>))}
             </div>
+            {active !== null && values.some((v) => String(v) === active) && <NumPad value={count[active] ?? ''} onChange={(n) => setCount({ ...count, [active]: n })} label="Count keypad" />}
             <div style={{ marginTop: '14px', fontSize: '1.3rem', fontWeight: 700, display: 'flex', justifyContent: 'space-between' }}><span>Counted</span><span>{formatCurrency(counted)}</span></div>
           </section>
           <section className="card" style={{ padding: '20px' }}>
             <h3 style={{ marginBottom: '12px' }}>2. Check the difference</h3>
             {f.first_time && <label style={{ display: 'block', marginBottom: '12px' }}><span className="form-label">Cash in the drawer when you opened</span>
-              <input className="form-input" type="number" min="0" step="0.01" placeholder="0.00" value={floatStart} onChange={(e) => setFloatStart(e.target.value)} /></label>}
+              <input className="form-input" type="text" inputMode="none" autoComplete="off" placeholder="0.00" value={floatStart} onFocus={() => setActive('start')} onChange={(e) => setFloatStart(cleanNumber(e.target.value, 2))} /></label>}
+            {f.first_time && active === 'start' && <NumPad value={floatStart} onChange={setFloatStart} decimals={2} label="Opening cash keypad" />}
             <Row label="Float at start" value={formatCurrency(f.first_time ? Number(floatStart) || 0 : f.float_start)} />
             <Row label="Cash sales, less cash refunds" value={formatCurrency(f.cash)} />
             {f.late_voids > 0 && <Row label="Earlier sales voided since" value={formatCurrency(-f.late_voids)} />}
@@ -119,11 +123,12 @@ export default function CashUp() {
           <section className="card" style={{ padding: '20px' }}>
             <h3 style={{ marginBottom: '12px' }}>3. Close</h3>
             <label style={{ display: 'block', marginBottom: '12px' }}><span className="form-label">Float to leave for tomorrow</span>
-              <input className="form-input" type="number" min="0" step="0.01" max={counted} placeholder="0.00" value={floatLeft} onChange={(e) => setFloatLeft(e.target.value)} /></label>
+              <input className="form-input" type="text" inputMode="none" autoComplete="off" placeholder="0.00" value={floatLeft} onFocus={() => setActive('left')} onChange={(e) => setFloatLeft(cleanNumber(e.target.value, 2))} /></label>
+            {active === 'left' && <NumPad value={floatLeft} onChange={setFloatLeft} decimals={2} label="Float keypad" />}
             <Row label="To bank" value={formatCurrency(Math.max(0, counted - (Number(floatLeft) || 0)))} strong />
             <label style={{ display: 'block', margin: '12px 0' }}><span className="form-label">Note (optional)</span>
               <textarea className="form-input" style={{ width: '100%' }} rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder={diff !== 0 && started ? 'Why might it be different?' : ''} /></label>
-            <button className="btn btn-primary" style={{ width: '100%', padding: '14px' }} disabled={busy || !started || (Number(floatLeft) || 0) > counted} onClick={() => setAskPin('close')}>{busy ? 'Saving…' : 'Close Cash-up'}</button>
+            <button className="btn btn-primary" style={{ width: '100%', padding: '14px' }} disabled={busy || !started || (Number(floatLeft) || 0) > counted} onClick={() => { setActive(null); setAskPin('close'); }}>{busy ? 'Saving…' : 'Close Cash-up'}</button>
           </section>
         </div>
       )}
@@ -131,8 +136,9 @@ export default function CashUp() {
       <PinPrompt isOpen={!!askPin} onClose={() => setAskPin(null)} title="Enter your PIN" onSuccess={(_u, pin) => void withPin(pin)} />
       {move && !askPin && (
         <Modal isOpen onClose={() => setMove(null)} title={move.out ? 'Take Cash Out' : 'Put Cash In'}>
-          <form style={{ display: 'grid', gap: '14px' }} onSubmit={(e) => { e.preventDefault(); setAskPin('move'); }}>
-            <label><span className="form-label">Amount</span><input className="form-input" style={{ width: '100%' }} type="number" min="0.01" step="0.01" required autoFocus value={move.amount} onChange={(e) => setMove({ ...move, amount: e.target.value })} /></label>
+          <form style={{ display: 'grid', gap: '14px' }} onSubmit={(e) => { e.preventDefault(); if (Number(move.amount) > 0) { setActive(null); setAskPin('move'); } }}>
+            <label><span className="form-label">Amount</span><input className="form-input" style={{ width: '100%' }} type="text" inputMode="none" autoComplete="off" required autoFocus placeholder="0.00" value={move.amount} onChange={(e) => setMove({ ...move, amount: cleanNumber(e.target.value, 2) })} /></label>
+            <NumPad value={move.amount} onChange={(amount) => setMove({ ...move, amount })} decimals={2} label="Amount keypad" />
             <label><span className="form-label">What for?</span><input className="form-input" style={{ width: '100%' }} required maxLength={200} placeholder={move.out ? 'Milk for the staff room' : 'Extra change from the bank'} value={move.reason} onChange={(e) => setMove({ ...move, reason: e.target.value })} /></label>
             <button className="btn btn-primary">Continue</button>
           </form>
