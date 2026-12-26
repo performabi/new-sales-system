@@ -4,7 +4,9 @@ import crypto from 'node:crypto';
 import { basketTotals, qtyPriceTotal, round2, round3 } from '../../src/lib/math';
 import type { DeviceConfig } from '../../src/devices/interfaces';
 import type { TillStatus } from '../../src/devices/desktop';
+import type { LabelFormat } from '../../src/lib/scaleLabel';
 import { pinMatches } from './pin';
+import { isNewer, type Release } from './update';
 import type { Row, Store } from './store';
 
 export const SAFETY_SYNC_MS = 30 * 60_000; // always, even if nothing seems to be waiting
@@ -20,6 +22,7 @@ interface Bundle {
   plu: any[]; categories: any[]; users: User[]; cards: any[];
   scheduled: Array<{ id: string; plu_id: string; payload: Record<string, unknown>; scheduled_at: string }>;
   devices: DeviceConfig; currency: any; cashback_percent: number;
+  label?: LabelFormat; update?: Release | null;
 }
 interface Device { token: string; device_id: string; name: string; server: string; owner: string }
 interface Sale { payload: any; receipt: any }
@@ -78,6 +81,8 @@ export class Engine {
   stop() { this.timers.forEach(clearInterval); if (this.soon) clearTimeout(this.soon); }
 
   deviceConfig(): DeviceConfig | null { return this.bundle?.devices ?? null; }
+  /** A newer version published by head office, or null. */
+  release(): Release | null { const u = this.bundle?.update; return u && isNewer(u.version, this.opt.version) ? u : null; }
   private owner() { return this.device?.owner ?? ''; }
   private waiting() { return this.store.counts(this.owner()).pending > 0; }
 
@@ -87,7 +92,7 @@ export class Engine {
       paired: !!this.device, revoked: this.revoked, online: this.online, syncing: !!this.running, ...c,
       last_sync: this.store.get('last_sync'), data_from: this.bundle?.fetched_at ?? null,
       till_name: this.device?.name ?? null, store_name: this.bundle?.store.name ?? null,
-      server: this.device?.server ?? this.opt.defaultServer, version: this.opt.version,
+      server: this.device?.server ?? this.opt.defaultServer, version: this.opt.version, update: this.release()?.version ?? null,
     };
   }
   private changed() { this.opt.onStatus?.(this.status()); }
@@ -174,7 +179,7 @@ export class Engine {
       const clock = this.store.pending<any>('clock', this.owner(), size, skip);
       if (!sales.length && !clock.length) break;
       const left = this.store.counts(this.owner()).pending - sales.length - clock.length;
-      const r = await this.call('POST', 'tills/sync', { sales: sales.map((s) => s.body.payload), clock: clock.map((c) => c.body), pending_after: left, app_version: this.opt.version }, {}, 60_000);
+      const r = await this.call('POST', 'tills/sync', { sales: sales.map((s) => s.body.payload), clock: clock.map((c) => c.body), pending_after: left, problems: this.store.counts(this.owner()).problems, app_version: this.opt.version }, {}, 60_000);
       if (r.status !== 200) {
         // One bad record must not hold up the rest: go one at a time and step over it
         if (size > 1) { size = 1; continue; }
@@ -275,11 +280,15 @@ export class Engine {
       case 'GET settings/loyalty-cashback-percent': return { percent: b.cashback_percent };
       case 'POST sales/create': return this.sell(r.body, me);
       case 'GET sales': return this.listSales(r.query.date);
-      case 'POST sales/void': return this.pass(r, me);
+      case 'GET settings/scale-label': return b.label ?? { enabled: false };
+      case 'POST sales/void': case 'POST sales/refund': await this.sendFirst(); return this.pass(r, me);
+      case 'GET cash-ups/now': case 'POST cash-ups/close': await this.sendFirst(); return this.pass(r, me);
+      case 'POST cash-ups/movement': return this.pass(r, me);
       case 'GET purchase-orders/pending': case 'POST purchase-orders/receive': return this.pass(r, me);
       case 'GET checklists': case 'GET loyalty-notifications/unseen': return this.passOrSaved(r, me);
       case 'GET pos/clock-status': case 'POST pos/clock-in': case 'PUT pos/clock-out': return this.clock(r, me);
     }
+    if (r.method === 'GET' && r.path.startsWith('sales/receipt/')) { await this.sendFirst(); return this.pass(r, me); }
     if (r.method === 'GET' && r.path.startsWith('plu/ean/')) {
       const p = this.products().find((x) => x.ean && x.ean === decodeURIComponent(r.path.slice(8)));
       if (!p) throw new Refuse(404, 'Not found');
@@ -295,6 +304,14 @@ export class Engine {
       }
     }
     throw new Refuse(404, 'Not available on this till');
+  }
+
+  /** Refunds and cash-ups are only right once head office has every sale from this till. */
+  private async sendFirst() {
+    if (!this.waiting()) return;
+    if (this.running) await this.running;
+    if (this.waiting()) await this.sync();
+    if (this.waiting()) throw this.online ? new Refuse(503, 'Some sales are still being sent. Try again in a moment.') : new Offline();
   }
 
   /** Ask head office directly, as this till and this member of staff. */
@@ -333,7 +350,11 @@ export class Engine {
       const quantity = round3(Number(i.quantity));
       if (!(quantity > 0) || quantity > 100_000) throw new Refuse(400, `Check the quantity of ${p.name}`);
       if (round2(Number(i.unit_price)) !== this.priceOf(p)) throw new Refuse(400, `Price mismatch for ${p.name}: expected ${this.priceOf(p)}`);
-      return { plu_id: p.plu_id, plu_name: p.name, quantity, unit_price: this.priceOf(p), total_price: qtyPriceTotal(quantity, this.priceOf(p)), vat_class: p.vat_class };
+      const price = this.priceOf(p);
+      // A scale label's own price wins, within the rounding of a gram and a penny
+      const label = i.line_total == null ? undefined : round2(Number(i.line_total));
+      if (label !== undefined && !(label >= 0 && Math.abs(label - quantity * price) <= price * 0.001 + 0.01)) throw new Refuse(400, `The label price does not match the weight of ${p.name}`);
+      return { plu_id: p.plu_id, plu_name: p.name, quantity, unit_price: price, line_total: label, total_price: label ?? qtyPriceTotal(quantity, price), vat_class: p.vat_class };
     });
     const { discount, total } = basketTotals({ items, discount: Number(body.discount_amount) || 0 });
     if (Number(body.total_amount) !== total) throw new Refuse(400, 'The total has changed. Close this window and try again.');
@@ -364,7 +385,7 @@ export class Engine {
     const payload = {
       client_sale_id: id, sold_at: at, staff_user_id: staff.user_id, total_amount: total, payment_method: body.payment_method,
       payment_note: body.payment_note || null, loyalty_card_id: body.loyalty_card_id || null, cash_given: cash,
-      items: items.map((i: any) => ({ plu_id: i.plu_id, plu_name: i.plu_name, quantity: i.quantity, unit_price: i.unit_price })),
+      items: items.map((i: any) => ({ plu_id: i.plu_id, plu_name: i.plu_name, quantity: i.quantity, unit_price: i.unit_price, ...(i.line_total === undefined ? {} : { line_total: i.line_total }) })),
     };
     this.store.add('sales', { id, at, owner: this.owner(), body: { payload, receipt } }); // on disk before we say it is paid
     this.changed();

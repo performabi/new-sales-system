@@ -1,9 +1,18 @@
+// Who is signed in, and what they may open. The server decides that (GET /api/me)
+// from the staff lists; this file only remembers the answer.
 import { create } from 'zustand';
 import type { Session, User } from '@supabase/supabase-js';
-import type { UserProfile, SuperUser } from '../types';
+import type { SuperUser, UserProfile } from '../types';
 import { getSupabaseClient } from '../lib/supabaseClient';
 
 export type UserType = 'super_admin' | 'support' | 'tenant_admin' | 'tenant_user' | null;
+export interface Company { schema_name: string; name: string; slug: string; profile: UserProfile }
+
+/** The Performa BI team, inside one company's head office for a limited time */
+export interface SupportAccess { schema_name: string; slug: string; name: string; expires_at: string; read_only: boolean }
+
+const SUPPORT_KEY = 'support_access'; const COMPANY_KEY = 'company'; const RECOVERY_KEY = 'choose_password';
+const POS_KEYS = ['pos_session', 'pos_token', 'pos_store_id', 'pos_store_name', 'pos_user_id', 'pos_user_name', 'pos_user_role', 'pos_store_number', 'pos_tenant_schema', 'pos_tenant_slug'];
 
 interface AuthState {
   session: Session | null;
@@ -12,353 +21,197 @@ interface AuthState {
   superUser: SuperUser | null;
   userType: UserType;
   loading: boolean;
+  /** Arrived from an invite or reset email and must choose a password first */
   isRecoveryMode: boolean;
+  /** The link in the email was used before or is too old */
+  linkProblem: string | null;
+  /** Signed in, but not registered anywhere (or no longer active) */
+  noAccess: string | null;
+  companies: Company[];
   activeTenantSchema: string | null;
-  pendingTenants: string[] | null;
-  setSession: (session: Session | null) => void;
-  setProfile: (profile: UserProfile | null) => void;
+  support: SupportAccess | null;
+  setSupport: (s: SupportAccess | null) => void;
   setSuperUser: (superUser: SuperUser | null) => void;
-  setLoading: (loading: boolean) => void;
   initialize: () => Promise<void>;
   signIn: (email: string, password: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
   logout: () => Promise<void>;
+  /** Replaces a temporary password while signed in */
   changePassword: (newPassword: string) => Promise<{ error: string | null }>;
-  resetPassword: (email: string) => Promise<{ error: string | null }>;
-  updatePassword: (newPassword: string) => Promise<{ error: string | null }>;
-  selectTenant: (schema: string) => Promise<{ slug: string | null; role: string | null; error: string | null }>;
+  requestReset: (email: string) => Promise<{ error: string | null }>;
+  /** Finishes a reset or an invite, then signs out everywhere */
+  finishReset: (newPassword: string) => Promise<{ error: string | null }>;
+  openCompany: (schema: string) => Company | null;
+  clearProblems: () => void;
 }
 
-let authListenerRegistered = false;
-let resolveTypeKey: string | null = null;
-let resolveTypePromise: Promise<void> | null = null;
+const EMPTY = { profile: null, superUser: null, userType: null as UserType, companies: [] as Company[], activeTenantSchema: null, support: null };
 
-function resolveUserTypeOnce(
-  user: User,
-  supabase: ReturnType<typeof getSupabaseClient>,
-  set: (partial: Partial<AuthState>) => void,
-) {
-  if (resolveTypePromise && resolveTypeKey === user.id) return resolveTypePromise;
-  resolveTypeKey = user.id;
-  resolveTypePromise = resolveUserType(user, supabase, set).finally(() => {
-    resolveTypePromise = null;
-    resolveTypeKey = null;
-  });
-  return resolveTypePromise;
+function savedSupport(): SupportAccess | null {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(SUPPORT_KEY) || 'null') as SupportAccess | null;
+    return s && Date.parse(s.expires_at) > Date.now() ? s : null;
+  } catch { return null; }
 }
 
-export const useAuthStore = create<AuthState>((set, get) => ({
-  session: null,
-  user: null,
-  profile: null,
-  superUser: null,
-  userType: null,
-  loading: true,
-  isRecoveryMode: false,
-  activeTenantSchema: null,
-  pendingTenants: null,
+const typeOf = (role: string): UserType => (role === 'user' ? 'tenant_user' : 'tenant_admin');
+const message = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong');
 
-  setSession: (session) => set({ session, user: session?.user ?? null }),
-  setProfile: (profile) => set({ profile }),
-  setSuperUser: (superUser) => set({ superUser }),
-  setLoading: (loading) => set({ loading }),
+/** What the address says when someone arrives from an email. Read once, before Supabase clears it. */
+function readEmailLink(): { recovery: boolean; problem: string | null } {
+  const p = new URLSearchParams(`${window.location.search.slice(1)}&${window.location.hash.slice(1)}`);
+  if (p.get('error') || p.get('error_code')) return { recovery: false, problem: 'That link has expired or was already used. Ask for a new one.' };
+  return { recovery: ['recovery', 'invite', 'signup'].includes(p.get('type') || ''), problem: null };
+}
 
-  initialize: async () => {
-    try {
-      const supabase = getSupabaseClient();
+let listening = false;
+let loadingFor: { id: string; done: Promise<void> } | null = null;
 
-      const isRecoveryUrl =
-        typeof window !== 'undefined' &&
-        (window.location.search.includes('type=recovery') ||
-          window.location.hash.includes('type=recovery') ||
-          window.location.search.includes('type=invite') ||
-          window.location.hash.includes('type=invite') ||
-          window.location.search.includes('type=signup') ||
-          window.location.hash.includes('type=signup'));
-      if (isRecoveryUrl) {
-        set({ isRecoveryMode: true });
+export const useAuthStore = create<AuthState>((set, get) => {
+  /** Asks the server what this person may open. One request, shared by everyone waiting for it. */
+  const loadAccess = (session: Session): Promise<void> => {
+    if (loadingFor?.id === session.user.id) return loadingFor.done;
+    const work = (async () => {
+      let res: Response | null = null;
+      for (let i = 0; i < 3 && !res?.ok; i++) {
+        if (i) await new Promise((r) => setTimeout(r, 600 * i));
+        res = await fetch('/api/me', { headers: { Authorization: `Bearer ${session.access_token}` } }).catch(() => null);
+        if (res?.status === 401) break;
       }
-
-      if (!authListenerRegistered) {
-        authListenerRegistered = true;
-        // Supabase holds its login lock while this callback runs, so it must not wait
-        // on another Supabase call here. Looking the user up happens just after.
-        supabase.auth.onAuthStateChange((event, session) => {
-          set({ session, user: session?.user ?? null });
-          if (event === 'PASSWORD_RECOVERY') {
-            set({ isRecoveryMode: true });
-          } else if (session?.user) {
-            const user = session.user;
-            setTimeout(() => { resolveUserTypeOnce(user, supabase, set).catch(() => console.warn('Could not load the user profile.')); }, 0);
-          } else {
-            set({ profile: null, superUser: null, userType: null, isRecoveryMode: false });
-          }
-        });
-      }
-
-      await Promise.race([
-        (async () => {
-          // getUser() validates the access token server-side (and auto-refreshes
-          // when possible). Only trust a restored session if that validation
-          // succeeds — otherwise the app would render "logged in" while every
-          // API call fails with 401 (stale/expired session).
-          const { data: { user } } = await supabase.auth.getUser();
-          const { data: { session } } = await supabase.auth.getSession();
-          if (user && session) {
-            set({ session, user: session.user ?? null });
-            await resolveUserTypeOnce(session.user, supabase, set);
-          } else if (session) {
-            // Stored session exists but the token is invalid or unrefreshable.
-            await supabase.auth.signOut();
-            set({ session: null, user: null, profile: null, superUser: null, userType: null, activeTenantSchema: null, pendingTenants: null });
-          }
-        })(),
-        new Promise<void>((resolve) => setTimeout(resolve, 4000)),
-      ]);
-    } catch {
-      console.warn('Auth initialization failed.');
-    } finally {
-      set({ loading: false });
-    }
-  },
-
-  signIn: async (email, password) => {
-    try {
-      const supabase = getSupabaseClient();
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) return { error: error.message };
-      return { error: null };
-    } catch (err) {
-      return { error: (err as Error).message };
-    }
-  },
-
-  signOut: async () => {
-    try {
-      const supabase = getSupabaseClient();
-      await supabase.auth.signOut();
-    } catch (err) {
-      console.warn('Sign out error:', err);
-    }
-    sessionStorage.removeItem('pos_session');
-    sessionStorage.removeItem('pos_token');
-    sessionStorage.removeItem('pos_store_id');
-    sessionStorage.removeItem('pos_store_name');
-    set({ session: null, user: null, profile: null, superUser: null, userType: null, activeTenantSchema: null, pendingTenants: null });
-  },
-
-  logout: async () => {
-    await get().signOut();
-    sessionStorage.removeItem('pos_user_id');
-    sessionStorage.removeItem('pos_user_name');
-    sessionStorage.removeItem('pos_user_role');
-    sessionStorage.removeItem('pos_store_number');
-    sessionStorage.removeItem('pos_tenant_schema');
-    sessionStorage.removeItem('pos_tenant_slug');
-    window.location.href = window.posDesktop ? '/pos/access' : '/';
-  },
-
-  changePassword: async (newPassword) => {
-    try {
-      const supabase = getSupabaseClient();
-      const { data, error } = await supabase.auth.updateUser({ password: newPassword });
-
-      if (error) return { error: error.message };
-
-      if (data.user) {
-        const state = get();
-        const tenantSchema = state.activeTenantSchema || state.user?.user_metadata?.tenant_schema;
-        if (tenantSchema) {
-          const res = await fetch(`/api/me/password-changed?tenant_schema=${encodeURIComponent(tenantSchema)}`, {
-            method: 'POST', headers: { Authorization: `Bearer ${state.session?.access_token ?? ''}` },
-          });
-          if (!res.ok) return { error: 'Password changed, but the reminder could not be cleared. Sign in again.' };
-        }
-
-        const currentProfile = state.profile;
-        if (currentProfile) {
-          set({ profile: { ...currentProfile, requires_password_change: false } });
-        }
-      }
-
-      return { error: null };
-    } catch (err) {
-      return { error: (err as Error).message };
-    }
-  },
-
-  resetPassword: async (email) => {
-    try {
-      const supabase = getSupabaseClient();
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: window.location.origin,
-      });
-      if (error) return { error: error.message };
-      return { error: null };
-    } catch (err) {
-      return { error: (err as Error).message };
-    }
-  },
-
-  updatePassword: async (newPassword) => {
-    try {
-      const supabase = getSupabaseClient();
-      const { error } = await supabase.auth.updateUser({ password: newPassword });
-      if (error) return { error: error.message };
-      await get().signOut();
-      set({ isRecoveryMode: false });
-      return { error: null };
-    } catch (err) {
-      return { error: (err as Error).message };
-    }
-  },
-
-  selectTenant: async (schema) => {
-    const { user } = get();
-    if (!user) return { slug: null, role: null, error: 'No active session' };
-    try {
-      const profile = await resolveTenantProfile(user, schema);
-      if (!profile) return { slug: null, role: null, error: 'No profile found for this tenant' };
-      const raw = profile as UserProfile & { stores?: { name: string } | null };
-      set({
-        profile: { ...raw, assigned_store_name: raw.stores?.name ?? undefined },
-        superUser: null,
-        userType: raw.role !== 'user' ? 'tenant_admin' : 'tenant_user',
-        activeTenantSchema: schema,
-        pendingTenants: null,
-      });
-      let slug: string | null = null;
-      try {
-        const headers = new Headers();
-        const accessToken = get().session?.access_token;
-        if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
-        const res = await fetch(`/api/app/tenant-info?tenant_schema=${encodeURIComponent(schema)}`, { headers });
-        if (res.ok) {
-          const tenant = await res.json();
-          slug = (tenant.slug as string) || null;
-        }
-      } catch {
-        // slug is optional — page can fall back to /app/dashboard
-      }
-      return { slug, role: raw.role, error: null };
-    } catch (err) {
-      return { slug: null, role: null, error: (err as Error).message };
-    }
-  },
-}));
-
-async function resolveUserType(
-  user: User,
-  supabase: ReturnType<typeof getSupabaseClient>,
-  set: (partial: Partial<AuthState>) => void,
-) {
-  const meta = user.user_metadata || {};
-
-  // Check if super admin / support (exists in public.super_users)
-  if (meta.is_super_admin || meta.is_support) {
-    try {
-      const { data: su } = await withTimeout(
-        supabase
-          .from('super_users')
-          .select('super_user_id, email, full_name, role, is_active, created_at')
-          .eq('super_user_id', user.id)
-          .single(),
-        3000,
-        'super_users query',
-      );
-
-      if (su) {
-        set({
-          superUser: su as SuperUser,
-          profile: null,
-          userType: su.role === 'support' ? 'support' : 'super_admin',
-        });
+      if (!res?.ok) {
+        if (res?.status === 401) await get().signOut();
+        else set({ ...EMPTY, noAccess: 'Your account could not be loaded. Check the internet and reload the page.' });
         return;
       }
-    } catch (timeoutErr) {
-      // DB query hung (network/edge issue) — retry once without the timeout.
-      // Never fabricate a super_admin role from client metadata: server-side
-      // endpoints independently verify super_users membership.
-      console.warn('[AUTH] super_users query retry:', (timeoutErr as Error).message);
-      try {
-        const { data: suRetry } = await supabase
-          .from('super_users')
-          .select('super_user_id, email, full_name, role, is_active, created_at')
-          .eq('super_user_id', user.id)
-          .single();
-        if (suRetry) {
-          set({
-            superUser: suRetry as SuperUser,
-            profile: null,
-            userType: suRetry.role === 'support' ? 'support' : 'super_admin',
-          });
-          return;
-        }
-      } catch {
-        // give up — resolveUserType falls through to tenant checks
+      const { team, companies } = (await res.json()) as { team: SuperUser | null; companies: Company[] };
+      if (team) {
+        const support = savedSupport();
+        set({ ...EMPTY, companies, superUser: team, userType: team.role === 'support' ? 'support' : 'super_admin', support, activeTenantSchema: support?.schema_name ?? null, noAccess: null });
+        return;
       }
-    }
-  }
-
-  // Check if tenant user (has tenant_schema in metadata)
-  const schemas =
-    Array.isArray(meta.tenant_schemas) && (meta.tenant_schemas as string[]).length > 0
-      ? (meta.tenant_schemas as string[])
-      : meta.tenant_schema
-        ? [meta.tenant_schema]
-        : [];
-
-  if (schemas.length > 1) {
-    // Multiple tenants — require the user to pick one before resolving a profile
-    set({ profile: null, superUser: null, userType: null, activeTenantSchema: null, pendingTenants: schemas });
-    return;
-  }
-
-  if (schemas.length === 1) {
-    const profile = await resolveTenantProfile(user, schemas[0]);
-    if (profile) {
-      const raw = profile as UserProfile & { stores?: { name: string } | null };
+      const chosen = companies.length === 1 ? companies[0] : companies.find((c) => c.schema_name === sessionStorage.getItem(COMPANY_KEY));
       set({
-        profile: { ...raw, assigned_store_name: raw.stores?.name ?? undefined },
-        superUser: null,
-        userType: raw.role !== 'user' ? 'tenant_admin' : 'tenant_user',
-        activeTenantSchema: schemas[0],
-        pendingTenants: null,
+        ...EMPTY, companies, profile: chosen?.profile ?? null, userType: chosen ? typeOf(chosen.profile.role) : null, activeTenantSchema: chosen?.schema_name ?? null,
+        noAccess: companies.length ? null : 'This account does not have access to any company. Ask your manager to add you or make you active again.',
       });
-      return;
-    }
-  }
+    })().finally(() => { loadingFor = null; });
+    loadingFor = { id: session.user.id, done: work };
+    return work;
+  };
 
-  // No match found — user exists in auth but not in our tables
-  set({ profile: null, superUser: null, userType: null, activeTenantSchema: null, pendingTenants: null });
-}
+  return {
+    ...EMPTY, session: null, user: null, loading: true, isRecoveryMode: false, linkProblem: null, noAccess: null,
 
-async function resolveTenantProfile(
-  user: User,
-  schema: string,
-): Promise<(UserProfile & { stores?: { name: string } | null }) | null> {
-  try {
-    const tenantClient = getSupabaseClient(schema);
-    const { data: profile } = await withTimeout(
-      tenantClient
-        .from('users')
-        .select('user_id, email, username, full_name, role, is_active, requires_password_change, assigned_store_id, created_at, stores!assigned_store_id(name)')
-        .eq('user_id', user.id)
-        .single(),
-      3000,
-      'tenant users query',
-    );
-    return (profile as (UserProfile & { stores?: { name: string } | null }) | null) ?? null;
-  } catch {
-    return null;
-  }
-}
+    setSuperUser: (superUser) => set({ superUser }),
+    clearProblems: () => set({ linkProblem: null, noAccess: null }),
+    setSupport: (support) => {
+      if (support) sessionStorage.setItem(SUPPORT_KEY, JSON.stringify(support)); else sessionStorage.removeItem(SUPPORT_KEY);
+      set({ support, activeTenantSchema: support?.schema_name ?? null });
+    },
 
-function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms),
-    ),
-  ]);
+    initialize: async () => {
+      try {
+        const link = readEmailLink();
+        if (link.recovery) sessionStorage.setItem(RECOVERY_KEY, '1'); // survives a reload, so the step cannot be skipped
+        set({ isRecoveryMode: sessionStorage.getItem(RECOVERY_KEY) === '1', linkProblem: link.problem });
+        const supabase = getSupabaseClient();
+        if (!listening) {
+          listening = true;
+          // Supabase holds its login lock while this runs, so anything slow happens just after
+          supabase.auth.onAuthStateChange((event, session) => {
+            const before = get().session?.user.id;
+            set({ session, user: session?.user ?? null });
+            if (event === 'PASSWORD_RECOVERY') { sessionStorage.setItem(RECOVERY_KEY, '1'); set({ isRecoveryMode: true }); }
+            if (event === 'SIGNED_IN' && session && session.user.id !== before) setTimeout(() => void loadAccess(session), 0);
+            if (event === 'SIGNED_OUT') set({ ...EMPTY });
+          });
+        }
+        await Promise.race([
+          (async () => {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (!session) return;
+            set({ session, user: session.user });
+            await loadAccess(session);
+          })(),
+          new Promise<void>((r) => setTimeout(r, 12_000)),
+        ]);
+      } catch (e) {
+        console.warn('Sign-in could not start:', message(e));
+      } finally {
+        if (get().isRecoveryMode && !get().session) { sessionStorage.removeItem(RECOVERY_KEY); set({ isRecoveryMode: false }); }
+        set({ loading: false });
+      }
+    },
+
+    signIn: async (email, password) => {
+      try {
+        sessionStorage.removeItem(RECOVERY_KEY);
+        set({ isRecoveryMode: false, linkProblem: null, noAccess: null });
+        const { data, error } = await getSupabaseClient().auth.signInWithPassword({ email, password });
+        if (error) return { error: /invalid login/i.test(error.message) ? 'The email or password is not right.' : /not confirmed/i.test(error.message) ? 'Use the link in your invite email first to choose a password.' : error.message };
+        if (data.session) await loadAccess(data.session);
+        const denied = get().noAccess;
+        if (denied) { await get().signOut(); return { error: denied }; }
+        return { error: null };
+      } catch (e) { return { error: message(e) }; }
+    },
+
+    signOut: async () => {
+      // "local" ends this browser only, so signing out at home does not close the shop's screen
+      try { await getSupabaseClient().auth.signOut({ scope: 'local' }); } catch (e) { console.warn('Sign out:', message(e)); }
+      for (const k of [SUPPORT_KEY, COMPANY_KEY, RECOVERY_KEY, ...POS_KEYS]) sessionStorage.removeItem(k);
+      set({ ...EMPTY, session: null, user: null, isRecoveryMode: false });
+    },
+
+    logout: async () => {
+      await get().signOut();
+      window.location.href = window.posDesktop ? '/pos/access' : '/';
+    },
+
+    changePassword: async (password) => {
+      try {
+        const { error } = await getSupabaseClient().auth.updateUser({ password });
+        if (error) return { error: error.message };
+        await fetch('/api/me/password-changed', { method: 'POST', headers: { Authorization: `Bearer ${get().session?.access_token ?? ''}` } });
+        const profile = get().profile;
+        if (profile) set({ profile: { ...profile, requires_password_change: false } });
+        return { error: null };
+      } catch (e) { return { error: message(e) }; }
+    },
+
+    requestReset: async (email) => {
+      try {
+        const res = await fetch('/api/auth/forgot-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+        return { error: res.ok ? null : (await res.json().catch(() => null))?.error || 'Not sent. Try again.' };
+      } catch { return { error: 'No connection. Check the internet and try again.' }; }
+    },
+
+    finishReset: async (password) => {
+      try {
+        const supabase = getSupabaseClient();
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error) return { error: /session/i.test(error.message) ? 'That link has expired. Ask for a new one.' : error.message };
+        await fetch('/api/me/password-changed', { method: 'POST', headers: { Authorization: `Bearer ${get().session?.access_token ?? ''}` } }).catch(() => null);
+        await supabase.auth.signOut({ scope: 'global' }).catch(() => null); // whoever knew the old password is out everywhere
+        await get().signOut();
+        return { error: null };
+      } catch (e) { return { error: message(e) }; }
+    },
+
+    openCompany: (schema) => {
+      const c = get().companies.find((x) => x.schema_name === schema);
+      if (!c) return null;
+      sessionStorage.setItem(COMPANY_KEY, schema);
+      set({ profile: c.profile, userType: typeOf(c.profile.role), activeTenantSchema: schema });
+      return c;
+    },
+  };
+});
+
+/** Where someone belongs after signing in. */
+export function homeFor(s: Pick<AuthState, 'userType' | 'companies' | 'activeTenantSchema' | 'profile'>): string | null {
+  if (s.userType === 'super_admin' || s.userType === 'support') return '/admin/dashboard';
+  if (s.userType === 'tenant_user') return '/pos/access'; // tills open with a PIN
+  if (s.userType === 'tenant_admin') { const c = s.companies.find((x) => x.schema_name === s.activeTenantSchema); return c ? `/app/${c.slug}/dashboard` : null; }
+  return s.companies.length > 1 ? '/tenant-select' : null;
 }

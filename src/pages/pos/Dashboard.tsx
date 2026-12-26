@@ -37,6 +37,12 @@ export default function PosDashboard() {
           <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '4px' }}>Confirm incoming purchase orders</p>
         </div>
 
+        <div className="card" style={{ textAlign: 'center', padding: '32px', cursor: 'pointer' }} onClick={() => navigate(buildPosUrl(null, null, '/cash-up'))}>
+          <div style={{ fontSize: '3rem', marginBottom: '12px' }}>💷</div>
+          <h3>Cash-up</h3>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '4px' }}>Count the drawer at the end of the day</p>
+        </div>
+
         <div className="card" style={{ textAlign: 'center', padding: '32px', cursor: 'pointer' }} onClick={() => navigate(buildPosUrl(null, null, '/clock'))}>
           <div style={{ fontSize: '3rem', marginBottom: '12px' }}>⏰</div>
           <h3>Clock In / Out</h3>

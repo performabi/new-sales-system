@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useAuthStore } from '../../store/authStore';
+import { passwordProblem } from '../../lib/password';
 import { apiFetch } from '../../lib/api';
 
 export default function AdminSettings() {
@@ -8,6 +9,7 @@ export default function AdminSettings() {
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
+  const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
   const [changingPw, setChangingPw] = useState(false);
@@ -48,14 +50,15 @@ export default function AdminSettings() {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwMsg(null);
-    if (newPw.length < 8) { setPwMsg('Minimum 8 characters'); return; }
-    if (newPw !== confirmPw) { setPwMsg('Passwords do not match'); return; }
+    const bad = passwordProblem(newPw);
+    if (bad) { setPwMsg(`Error: ${bad}`); return; }
+    if (newPw !== confirmPw) { setPwMsg('Error: the two passwords are not the same'); return; }
     setChangingPw(true);
     try {
-      const res = await apiFetch('/api/admin/settings/change-password', {
+      const res = await apiFetch('/api/me/change-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: superUser?.super_user_id, new_password: newPw }),
+        body: JSON.stringify({ current_password: currentPw, new_password: newPw }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -63,6 +66,7 @@ export default function AdminSettings() {
       } else {
         setPwMsg('Password changed');
         setNewPw('');
+        setCurrentPw('');
         setConfirmPw('');
       }
     } catch {
@@ -156,6 +160,10 @@ export default function AdminSettings() {
         <h3 style={{ marginBottom: '16px' }}>Change Password</h3>
         <form onSubmit={handleChangePassword}>
           <div className="form-group">
+            <label className="form-label" htmlFor="current-pw">Current Password</label>
+            <input id="current-pw" className="form-input" type="password" autoComplete="current-password" value={currentPw} onChange={(e) => setCurrentPw(e.target.value)} required />
+          </div>
+          <div className="form-group">
             <label className="form-label">New Password</label>
             <input
               className="form-input"
@@ -163,7 +171,7 @@ export default function AdminSettings() {
               value={newPw}
               onChange={(e) => setNewPw(e.target.value)}
               required
-              minLength={6}
+              minLength={8} autoComplete="new-password"
             />
           </div>
           <div className="form-group">
@@ -174,7 +182,7 @@ export default function AdminSettings() {
               value={confirmPw}
               onChange={(e) => setConfirmPw(e.target.value)}
               required
-              minLength={6}
+              minLength={8} autoComplete="new-password"
             />
           </div>
           {pwMsg && (
@@ -210,7 +218,7 @@ export default function AdminSettings() {
                 className="form-input"
                 type="password"
                 inputMode="numeric"
-                pattern="[0-9]{4,8}"
+                pattern="[0-9]{6,8}"
                 maxLength={8}
                 value={pin}
                 onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}

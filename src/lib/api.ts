@@ -13,9 +13,8 @@ function authHeaders(options?: RequestInit): Headers {
 // Endpoints that legitimately return 401 (wrong PIN, invalid input, etc.)
 // must NOT trigger the global session-expiry sign-out.
 function isPublicApiPath(path: string, method?: string) {
-  if (path.startsWith('/api/pos/login') || path.startsWith('/api/pos/pin-login') || path.startsWith('/api/pos/admin-login')) return true;
+  if (path.startsWith('/api/pos/login') || path.startsWith('/api/pos/pin-login')) return true;
   if (path.startsWith('/api/app/tenant-info')) return true;
-  if (path.startsWith('/api/public/tenants')) return true;
   if (path.startsWith('/api/loyalty-cards/create')) return true;
   if (path.startsWith('/api/stores') && (!method || method.toUpperCase() === 'GET')) return true;
   return false;
@@ -23,7 +22,8 @@ function isPublicApiPath(path: string, method?: string) {
 
 export async function apiFetch(path: string, options?: RequestInit) {
   const auth = useAuthStore.getState();
-  const schema = auth.activeTenantSchema || (!auth.session && sessionStorage.getItem('pos_tenant_schema')) || (auth.user?.user_metadata?.tenant_schema as string | undefined);
+  // At a till the PIN's company counts. In head office it is the company that is open.
+  const schema = auth.activeTenantSchema || (!auth.session && sessionStorage.getItem('pos_tenant_schema'));
   const separator = path.includes('?') ? '&' : '?';
   const url = schema ? `${path}${separator}tenant_schema=${encodeURIComponent(schema)}` : path;
   const headers = authHeaders(options);

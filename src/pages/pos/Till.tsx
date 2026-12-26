@@ -8,6 +8,9 @@ import LoyaltyPrompt from '../../components/Pos/LoyaltyPrompt';
 import { desktop } from '../../devices/desktop';
 import { round2, round3, basketTotals } from '../../lib/math';
 import { buildPosUrl } from '../../lib/posUrl';
+import { labelLine, readLabel, sameProductNumber, type LabelFormat } from '../../lib/scaleLabel';
+import { POS_NAV as NAV_ITEMS } from '../../lib/posNav';
+import AllergenLookup from '../../components/Pos/AllergenLookup';
 import CategoryBar from '../../components/Pos/CategoryBar';
 import PluGrid from '../../components/Pos/PluGrid';
 import ScanInput from '../../components/Pos/ScanInput';
@@ -19,16 +22,6 @@ import ReceiptModal from '../../components/Pos/ReceiptModal';
 import TillNotificationBar from '../../components/Pos/TillNotificationBar';
 import { useAuthStore } from '../../store/authStore';
 import type { Plu } from '../../types';
-
-const NAV_ITEMS = [
-  { path: '/pos/dashboard',  icon: '🏠', label: 'Home' },
-  { path: '/pos/till',       icon: '🧾', label: 'Till' },
-  { path: '/pos/transactions', icon: '📋', label: 'Transactions' },
-  { path: '/pos/clock',      icon: '⏰', label: 'Clock' },
-  { path: '/pos/checklists', icon: '✅', label: 'Checklists' },
-  { path: '/pos/goods-in',   icon: '🚚', label: 'Goods In' },
-  { path: '/pos/devices',    icon: '🖨️', label: 'Devices' },
-];
 
 export default function Till() {
   const storeId = sessionStorage.getItem('pos_store_id');
@@ -67,6 +60,8 @@ export default function Till() {
   const [receiptStore, setReceiptStore] = useState<ReceiptStore>({ name: storeName });
   const [showLoyalty, setShowLoyalty] = useState(false);
   const [weightPlu, setWeightPlu] = useState<Plu | null>(null);
+  const [labelFormat, setLabelFormat] = useState<LabelFormat | null>(null);
+  const [showAllergens, setShowAllergens] = useState(false);
 
   useEffect(() => {
     if (storeId) {
@@ -76,6 +71,10 @@ export default function Till() {
     apiFetch('/api/settings/currency')
       .then((r) => r.json())
       .then((c) => setCurrencyConfig(c))
+      .catch(() => {});
+    apiFetch('/api/settings/scale-label')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((f) => { if (f) setLabelFormat(f); })
       .catch(() => {});
     if (storeId) {
       apiFetch(`/api/settings/devices?store_id=${encodeURIComponent(storeId)}`)
@@ -155,22 +154,44 @@ export default function Till() {
     setWeightPlu(null);
   };
 
-  const handleBarcodeLookup = async (barcode: string): Promise<Plu | null> => {
-    const plu = plusItems.find((p) => p.ean === barcode);
-    if (plu) return plu;
-    // Try fetching via API
-    try {
-      const res = await apiFetch(`/api/plu/ean/${encodeURIComponent(barcode)}`);
-      if (res.ok) {
-        const data = await res.json();
-        return data;
-      }
-    } catch {}
-    return null;
+  const addLabelled = (plu: Plu, line: { quantity: number; line_total?: number }) => {
+    const price = getEffectivePrice(plu);
+    addToBasket({ plu_id: plu.plu_id, name: plu.name, plu_number: plu.plu_number, unit_price: price, total_price: line.line_total ?? price * line.quantity, uses_scale: !!plu.uses_scale, quantity: line.quantity, line_total: line.line_total });
   };
 
-  const handleBarcodeScan = (plu: Plu) => {
+  const handleScan = async (code: string): Promise<string | null> => {
+    // A customer's loyalty card
+    if (/^(loyalty:|LC-)/i.test(code)) {
+      if (!activeTabId) return 'Open a basket first, then scan the loyalty card';
+      const card = await lookupLoyaltyCard(code);
+      if (!card) return 'Loyalty card not found';
+      setBasketLoyalty(activeTabId, card.card_id, card.customer_name, Number(card.cashback_balance));
+      return null;
+    }
+    // A pack weighed and labelled at the counter scale
+    const label = readLabel(code, labelFormat);
+    if (label && labelFormat) {
+      const plu = plusItems.find((p) => sameProductNumber(p.plu_number, label.item));
+      if (plu) {
+        const line = labelLine(label, labelFormat, getEffectivePrice(plu), !!plu.uses_scale);
+        if ('error' in line) return `${plu.name}: ${line.error}`;
+        if (activeTabId) { addLabelled(plu, line); return null; }
+        setPinTitle('Enter PIN to open basket');
+        setPinCallback(() => (user: any, pin: string) => { openNewBasket(user.user_id, user.full_name, pin); addLabelled(plu, line); });
+        setShowPinPrompt(true);
+        return null;
+      }
+    }
+    let plu = plusItems.find((p) => p.ean === code) ?? null;
+    if (!plu) {
+      try {
+        const res = await apiFetch(`/api/plu/ean/${encodeURIComponent(code)}`);
+        if (res.ok) plu = await res.json();
+      } catch { /* offline: only the products already loaded */ }
+    }
+    if (!plu) return label ? `No product number ${label.item} (from the scale label)` : `No product for ${code}`;
     handlePluSelect(plu);
+    return null;
   };
 
   const handleFinalise = () => {
@@ -186,7 +207,7 @@ export default function Till() {
       store_id: storeId,
       staff_user_id: tab.staffUserId,
       pin: tab.staffPin || undefined,
-      items: tab.items.map((i: any) => ({ plu_id: i.plu_id, plu_name: i.name, quantity: round3(i.quantity), unit_price: i.unit_price })),
+      items: tab.items.map((i: any) => ({ plu_id: i.plu_id, plu_name: i.name, quantity: round3(i.quantity), unit_price: i.unit_price, line_total: i.line_total })),
       total_amount: basketTotals(tab).total,
       discount_amount: round2(tab.discount || 0),
       payment_method: method,
@@ -249,7 +270,7 @@ export default function Till() {
       {/* Scan Input */}
       <div style={{ flexShrink: 0 }}>
         <TillNotificationBar storeId={storeId} />
-        <ScanInput onPluFound={handleBarcodeScan} onBarcodeLookup={handleBarcodeLookup} paused={showPayment || showLoyalty || showPinPrompt || !!weightPlu} />
+        <ScanInput onScan={handleScan} paused={showPayment || showLoyalty || showPinPrompt || showReceipt || showAllergens || !!weightPlu} />
       </div>
 
       {/* Category Bar */}
@@ -292,6 +313,7 @@ export default function Till() {
               <span style={{ fontSize: '0.85rem', fontWeight: 600, fontFamily: 'monospace' }}>
                 {now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
               </span>
+              <button className="btn btn-ghost" style={{ fontSize: '0.75rem', padding: '4px 10px', border: '1px solid rgba(255,255,255,0.35)' }} onClick={() => setShowAllergens(true)}>Allergens</button>
               <WeightMonitor />
               <button
                 className="btn btn-ghost"
@@ -359,6 +381,7 @@ export default function Till() {
           }}
         />
       )}
+      {showAllergens && <AllergenLookup items={plusItems} onClose={() => setShowAllergens(false)} />}
       {weightPlu && (
         <WeightModal plu={weightPlu} pricePerKg={getEffectivePrice(weightPlu)} currencySymbol={symbol} onConfirm={handleWeightConfirm} onCancel={() => setWeightPlu(null)} />
       )}

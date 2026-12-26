@@ -101,3 +101,5 @@ To reset the entire database:
 --    (run 999_drop_all.sql in the SQL Editor)
 -- 2. Re-run 000, 001, 002 in order
 ```
+
+Latest: `013_support_refunds_cashup.sql`, run after `012_security_sales_tills.sql`. If 012 is run again, run 013 again after it.

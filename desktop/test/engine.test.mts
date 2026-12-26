@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { Engine } from '../src/engine.ts';
 import { Store } from '../src/store.ts';
+import { download, isNewer } from '../src/update.ts';
 
 const pin = (p: string) => { const salt = 'aa'; let b = Buffer.from(`${salt}:${p}`); for (let i = 0; i < 1000; i++) b = crypto.createHash('sha256').update(b).digest(); return `sha256$${salt}$${b.toString('hex')}`; };
 const RIB = '11111111-1111-4111-8111-111111111111', PIE = '22222222-2222-4222-8222-222222222222';
@@ -26,7 +27,7 @@ function office() {
       plu: [{ plu_id: RIB, name: 'Ribeye', headoffice_price: o.price, vat_class: 'zero_rated', uses_scale: true }, { plu_id: PIE, name: 'Pie', headoffice_price: 3.6, vat_class: 'standard', ean: '5012345678900' }],
       categories: [], users: [{ user_id: 'sam', full_name: 'Sam', username: 'sam', role: 'user', pin_hash: pin('1111') }, { user_id: 'mo', full_name: 'Mo', username: 'mo', role: 'admin', pin_hash: pin('900002') }],
       cards: [{ card_id: 'c1', card_number: 'LC-1', customer_name: 'Ann', cashback_balance: 5 }], scheduled: [{ id: 'x', plu_id: PIE, payload: { headoffice_price: 4 }, scheduled_at: '2030-01-01T00:00:00Z' }],
-      devices: { scale: { enabled: false } }, currency: { symbol: '£' }, cashback_percent: 5,
+      devices: { scale: { enabled: false } }, label: { enabled: true, pattern: '2XIIIIIVVVVVC', value: 'price' }, update: { version: '1.1.0', url: 'https://x/a.exe', sha512: 'a'.repeat(128) }, currency: { symbol: '£' }, cashback_percent: 5,
     });
     if (p === 'tills/sync') {
       if (o.down500 && body.sales.some((s: any) => s.client_sale_id === o.down500)) return reply({ error: 'boom' }, 500);
@@ -34,6 +35,7 @@ function office() {
       if (o.dropReply) { o.dropReply = false; throw new TypeError('connection reset'); }
       return reply(out);
     }
+    if (p === 'sales/refund' || p.startsWith('cash-ups/') || p.startsWith('sales/receipt/')) return reply({ ok: p, sent: o.received.size });
     if (p === 'sales') return reply([]);
     return reply({ error: 'x' }, 404);
   };
@@ -133,4 +135,31 @@ test('clocking in and out works offline and is sent in order', async () => {
 test('only secure addresses are accepted', async () => {
   const o = office(); const s = new Store(':memory:', Buffer.alloc(32, 1)); const e = new Engine({ store: s, version: '1', defaultServer: '', fetch: o.fetch });
   assert.match((await e.pair('http://shop.example', 'x')).error!, /https/); assert.equal(o.calls.length, 0); s.close();
+});
+
+test('refunds and cash-ups wait until every offline sale has been sent', async () => {
+  const o = office(); const a = await till(o); o.up = false;
+  await a.api('POST', 'sales/create', a.sale());
+  for (const [m, p] of [['GET', 'cash-ups/now'], ['POST', 'cash-ups/close'], ['POST', 'sales/refund'], ['GET', 'sales/receipt/abcdef12']]) assert.equal((await a.api(m, p)).status, 503, p);
+  o.up = true;
+  const r: any = await a.api('GET', 'cash-ups/now');
+  assert.equal(r.status, 200); assert.equal(r.body.sent, 1); assert.equal(a.e.status().pending, 0); a.close();
+});
+test('scale label price is charged to the penny offline, and a wrong one is refused', async () => {
+  const o = office(); const a = await till(o); o.up = false;
+  const item = { plu_id: RIB, plu_name: 'Ribeye', quantity: 0.477, unit_price: 20.99, line_total: 10.01 };
+  const r: any = await a.api('POST', 'sales/create', a.sale({ items: [item], total_amount: 10.01 }));
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.transaction.sale_items[0].total_price, 10.01);
+  assert.equal((await a.api('POST', 'sales/create', a.sale({ items: [{ ...item, line_total: 5 }], total_amount: 5 }))).status, 400);
+  o.up = true; await a.e.sync(); assert.equal([...o.received.values()][0].items[0].line_total, 10.01); a.close();
+});
+test('updates: only newer versions, only the published file', async () => {
+  assert.ok(isNewer('1.10.0', '1.9.9')); assert.ok(!isNewer('1.0.0', '1.0.0')); assert.ok(!isNewer('0.9.0', '1.0.0'));
+  const o = office(); const a = await till(o); assert.equal(a.e.release()?.version, '1.1.0'); assert.equal(a.e.status().update, '1.1.0'); a.close();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'upd-')); const file = Buffer.from('installer'); const sha512 = crypto.createHash('sha512').update(file).digest('hex');
+  const get = (async () => new Response(file)) as unknown as typeof fetch; const rel = { version: '1.1.0', url: 'https://x/a.exe', sha512 };
+  assert.ok(fs.readFileSync(await download(rel, dir, get)).equals(file));
+  await assert.rejects(download({ ...rel, sha512: 'b'.repeat(128) }, dir, get), /not the one/); assert.deepEqual(fs.readdirSync(dir), []);
+  await assert.rejects(download({ ...rel, url: 'http://x/a.exe' }, dir, get), /not valid/);
+  await assert.rejects(download(rel, dir, (async () => { throw new Error('x'); }) as unknown as typeof fetch), /could not be downloaded/);
 });

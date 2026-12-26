@@ -26,6 +26,24 @@ export const REPORTS: Report[] = [
     category: 'Loyalty'
   },
   {
+    id: 'cash-ups',
+    title: 'Cash-ups',
+    description: 'Expected and counted cash for each till, with differences',
+    category: 'Sales'
+  },
+  {
+    id: 'refunds',
+    title: 'Refunds',
+    description: 'Every refund with its reason, staff member and payment method',
+    category: 'Sales'
+  },
+  {
+    id: 'batches',
+    title: 'Batches and Use-by Dates',
+    description: 'Batches received, supplier, use-by date and status',
+    category: 'Inventory'
+  },
+  {
     id: 'purchase-orders',
     title: 'Purchase Orders',
     description: 'PO status, quantities ordered vs received, supplier performance (on-time %)',

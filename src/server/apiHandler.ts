@@ -1,6 +1,5 @@
 // The whole server API. Vercel (api/*) and the dev server (vite) both run this file.
 import crypto from 'crypto';
-import { createClient } from '@supabase/supabase-js';
 import {
   resolveIdentity, isPublicPath, platformRole, defaultSchemaFor, getAdminClient, hashPin, verifyPin, signPosToken,
   isPosLoginThrottled, pinThrottleKey, recordPosAttempt, requestIp, HttpError, type AuthEnv, type Identity,
@@ -8,8 +7,13 @@ import {
 import { authorizeTenant, assertTenant, routeAllowed, scopeStore, staffByPin, isManager, pinError, MANAGER_PIN_MIN, type Actor } from './access.js';
 import { handleUsers } from './users.js';
 import { handleTills, activateTill, deviceProfiles, saveDeviceProfile, readDeviceConfig, saveDeviceConfig } from './tills.js';
+import { changeOwnPassword, findLogin, forgotPassword, myAccess, passwordWasChanged, siteUrl } from './account.js';
+import { ALLERGENS } from '../lib/allergens.js';
+import { recordError } from './errors.js';
+import { audit, handlePlatform, type Admin } from './platform.js';
+import { handleShop } from './shop.js';
 import { toCsv, toPdf } from './reportOutput.js';
-import { dayStart, dayEnd, isDay, localDate, localDateTime } from './dates.js';
+import { BUSINESS_TZ, dayStart, dayEnd, isDay, localDate, localDateTime } from './dates.js';
 
 function getSupabaseAdmin(schema?: string) {
   return getAdminClient(readEnv(), schema);
@@ -34,6 +38,34 @@ async function fetchAll(query: any): Promise<{ data: any[] | null; error: any }>
   }
 }
 
+/** Only these product fields can be set, whatever else a request contains. */
+function pluFields(body: any): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(body)) {
+    if (k === 'headoffice_price' || /^store_0\d\d$/.test(k)) {
+      const n = v === null || v === '' ? null : Number(v);
+      if (n !== null && (!Number.isFinite(n) || n < 0 || n > 100_000)) throw new HttpError(400, 'Enter a valid price');
+      out[k] = n;
+    } else if (k === 'allergens') out[k] = Array.isArray(v) ? v.filter((x) => ALLERGENS.includes(x as any)) : [];
+    else if (['name', 'plu_number'].includes(k)) out[k] = String(v ?? '').trim();
+    else if (['category_id', 'ean'].includes(k)) out[k] = v || null;
+    else if (k === 'vat_class') out[k] = v;
+    else if (k === 'uses_scale') out[k] = !!v;
+  }
+  return out;
+}
+
+const uuidOrNull = (v: unknown) => (/^[0-9a-f-]{36}$/i.test(String(v || '')) ? String(v) : null);
+
+async function totals(env: AuthEnv, schema: string, q: any) {
+  const from = q.start_date || q.date_from; const to = q.end_date || q.date_to;
+  const { data, error } = await getAdminClient(env, 'public').rpc('sales_totals', {
+    p_schema: schema, p_store: uuidOrNull(q.store_id), p_from: isDay(from) ? dayStart(from) : null, p_to: isDay(to) ? dayEnd(to) : null, p_method: q.payment_method || null, p_tz: BUSINESS_TZ,
+  });
+  if (error) throw new HttpError(400, error.message);
+  return data as any;
+}
+
 async function applyDue(env: AuthEnv, schema: string): Promise<number> {
   const { data, error } = await getAdminClient(env, 'public').rpc('apply_due_plu_changes', { p_schema: schema });
   if (error) console.error('Scheduled price changes:', error.message);
@@ -49,34 +81,6 @@ async function publicSchema(env: AuthEnv, req: any, body: any): Promise<string> 
   const { data } = await getAdminClient(env, 'public').from('tenants').select('schema_name').eq('slug', slug).eq('is_active', true).maybeSingle();
   if (!data) throw new HttpError(404, 'Tenant not found');
   return data.schema_name;
-}
-
-function mergeTenantSchema(meta: any, schema: string) {
-  const current = Array.isArray(meta?.tenant_schemas)
-    ? (meta.tenant_schemas as string[])
-    : meta?.tenant_schema
-      ? [meta.tenant_schema]
-      : [];
-  return {
-    ...(meta || {}),
-    tenant_schemas: [...new Set([...current, schema])],
-    tenant_schema: meta?.tenant_schema || schema,
-  };
-}
-
-function emailConflictResponse(res: any, existing: any) {
-  return res.status(409).json({
-    error: 'EMAIL_EXISTS',
-    message: 'This email is already registered to another user',
-    existingUser: {
-      id: existing.id,
-      email: existing.email,
-      full_name: existing.user_metadata?.full_name || '',
-      tenant_schema: existing.user_metadata?.tenant_schema || null,
-      confirmed_at: existing.confirmed_at || null,
-      last_sign_in_at: existing.last_sign_in_at || null,
-    },
-  });
 }
 
 function readPath(req: any): string[] {
@@ -95,12 +99,23 @@ export default async function handler(req: any, res: any) {
   let identity: Identity | null = null;
   let actor: Actor | null = null;
   let schema = '';
+  let admin: Admin | null = null;
   res.setHeader('Cache-Control', 'no-store');
+  // Any reply of 500 or above is kept in the error log, wherever it comes from
+  let fault: string | null = null;
+  const reply = res.json.bind(res);
+  res.json = (p: any) => { if (res.statusCode >= 500) fault = fault || String(p?.error || 'Server error'); return reply(p); };
 
   try {
+    if (route === 'auth/forgot-password' && method === 'POST') return res.json(await forgotPassword(env, req, body));
     if (!isPublicPath(method, route)) {
       identity = await resolveIdentity(req, env);
       if (!identity) return res.status(401).json({ error: 'Unauthorized — missing or invalid session' });
+
+      // Your own account, before any company is chosen
+      if (route === 'me' && method === 'GET') return res.json(await myAccess(env, identity));
+      if (route === 'me/password-changed' && method === 'POST') return res.json(await passwordWasChanged(env, identity));
+      if (route === 'me/change-password' && method === 'POST') return res.json(await changeOwnPassword(env, identity, body));
 
       if (path[0] === 'admin') {
         schema = 'public';
@@ -112,13 +127,21 @@ export default async function handler(req: any, res: any) {
           const role = identity.kind === 'jwt' ? await platformRole(env, identity.user.id) : null;
           if (!role) return res.status(403).json({ error: 'Super admin session required' });
           const supportMay = method === 'GET' || route.startsWith('admin/settings/') || route.endsWith('/main-user/resend-invite');
-          if (role === 'support' && !supportMay) return res.status(403).json({ error: 'Only super admins can do this' });
+          const supportAccess = route === 'admin/support/start' || route === 'admin/support/end';
+          if (role === 'support' && !supportMay && !supportAccess) return res.status(403).json({ error: 'Only super admins can do this' });
+          const { data: su } = await getAdminClient(env, 'public').from('super_users').select('full_name').eq('super_user_id', (identity as any).user.id).maybeSingle();
+          admin = { id: (identity as any).user.id, name: su?.full_name || 'Performa BI', role: role as Admin['role'] };
+          if (await handlePlatform(env, req, res, admin, path, method, body)) return;
         }
       } else if (route !== 'pos/admin-finalize') {
         schema = String(req.query.tenant_schema || body.tenant_schema || '') || defaultSchemaFor(identity) || '';
         if (!schema) return res.status(400).json({ error: 'tenant_schema is required' });
         actor = await authorizeTenant(env, identity, schema, req.headers['x-staff-id']);
-        if (!routeAllowed(actor, method, route)) return res.status(403).json({ error: 'You do not have permission to do this' });
+        if (!routeAllowed(actor, method, route)) return res.status(403).json({ error: actor.readOnly ? 'Support access is view only' : 'You do not have permission to do this' });
+        if (actor.support) {
+          if ('created_by' in body) body.created_by = null; // the platform team are not staff of this company
+          if (method !== 'GET' && route !== 'plu_scheduled_changes/apply') await audit(env, { id: actor.uid, name: actor.name || 'Performa BI' }, `Support: ${method} ${route}`.slice(0, 200), actor.tenantId);
+        }
       }
     }
     const supabaseAdmin = getAdminClient(env, schema || undefined);
@@ -233,7 +256,7 @@ export default async function handler(req: any, res: any) {
         if (Number.isNaN(when.getTime()) || when.getTime() <= Date.now()) return res.status(400).json({ error: 'Choose a date and time in the future' });
         const clean: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(payload || {})) {
-          if (!/^(headoffice_price|store_00[1-9])$/.test(k)) return res.status(400).json({ error: 'Only prices can be scheduled' });
+          if (!/^(headoffice_price|store_0[0-9]{2})$/.test(k)) return res.status(400).json({ error: 'Only prices can be scheduled' });
           const n = Number(v);
           if (v === null || v === '' || !Number.isFinite(n) || n < 0) return res.status(400).json({ error: 'Enter a valid price' });
           clean[k] = Math.round(n * 100) / 100;
@@ -259,10 +282,11 @@ export default async function handler(req: any, res: any) {
         return res.json(data);
       }
       if (path[1] === 'create' && method === 'POST') {
-        const { name, plu_number, headoffice_price, category_id, ...rest } = body;
+        const row = pluFields(body); const { plu_number } = row;
+        if (!plu_number || !row.name) return res.status(400).json({ error: 'Number and name are required' });
         const { count } = await supabaseAdmin.from('plu').select('plu_id', { count: 'exact', head: true }).eq('plu_number', plu_number);
         if ((count ?? 0) > 0) return res.status(400).json({ error: `PLU number "${plu_number}" already exists.` });
-        const { data, error } = await supabaseAdmin.from('plu').insert({ name, plu_number, headoffice_price, category_id, ...rest }).select('*, plu_categories(name)').single();
+        const { data, error } = await supabaseAdmin.from('plu').insert({ ...row, created_by: actor!.support ? null : actor!.uid }).select('*, plu_categories(name)').single();
         if (error) return res.status(400).json({ error: error.message });
         return res.json({ success: true, plu: data });
       }
@@ -275,7 +299,8 @@ export default async function handler(req: any, res: any) {
       if (path[1] && method === 'PUT') {
         const { data: oldPlu } = await supabaseAdmin.from('plu').select('*').eq('plu_id', path[1]).single();
         const username = body.username || 'system';
-        const { username: _u, ...updateData } = body;
+        const updateData = pluFields(body);
+        if (!Object.keys(updateData).length) return res.status(400).json({ error: 'Nothing to change' });
         if (updateData.plu_number) {
           const { count } = await supabaseAdmin.from('plu').select('plu_id', { count: 'exact', head: true }).eq('plu_number', updateData.plu_number).neq('plu_id', path[1]);
           if ((count ?? 0) > 0) return res.status(400).json({ error: `PLU number "${updateData.plu_number}" already exists.` });
@@ -283,8 +308,8 @@ export default async function handler(req: any, res: any) {
         const { error } = await supabaseAdmin.from('plu').update(updateData).eq('plu_id', path[1]);
         if (error) return res.status(400).json({ error: error.message });
         if (oldPlu) {
-          for (const key of Object.keys(updateData).filter((k) => oldPlu[k] !== updateData[k])) {
-            await supabaseAdmin.from('logbook').insert({ entity: 'PLU', entity_label: `${oldPlu.plu_number}, ${oldPlu.name}`, field: key, old_value: oldPlu[key] ?? '', new_value: updateData[key] ?? '', username });
+          for (const key of Object.keys(updateData).filter((k) => JSON.stringify(oldPlu[k] ?? null) !== JSON.stringify(updateData[k] ?? null))) {
+            await supabaseAdmin.from('logbook').insert({ entity: 'PLU', entity_label: `${oldPlu.plu_number}, ${oldPlu.name}`, field: key, old_value: String(oldPlu[key] ?? ''), new_value: String(updateData[key] ?? ''), username });
           }
         }
         return res.json({ success: true });
@@ -296,14 +321,11 @@ export default async function handler(req: any, res: any) {
       }
     }
 
+    // Refunds, cash-up, batches, stores, scale labels (src/server/shop.ts)
+    if (actor && (await handleShop(env, req, res, actor, path, method, body))) return;
+
     // Users (src/server/users.ts)
     if (path[0] === 'users') return await handleUsers(env, req, res, actor!, path, method, body);
-
-    // A user has set their own new password
-    if (path.join('/') === 'me/password-changed' && method === 'POST') {
-      await supabaseAdmin.from('users').update({ requires_password_change: false }).eq('user_id', actor!.uid);
-      return res.json({ success: true });
-    }
 
     // Tills and device catalogue (src/server/tills.ts)
     if (path[0] === 'tills') return await handleTills(env, req, res, actor!, path, method, body);
@@ -334,7 +356,7 @@ export default async function handler(req: any, res: any) {
         return res.json(data);
       }
       if (path[1] === 'create' && method === 'POST') {
-        const { username: _supplierUsername, name, contact_email, phone, address, payment_terms, vat_number, company_reg_number, bank_details } = body;
+        const { name, contact_email, phone, address, payment_terms, vat_number, company_reg_number, bank_details } = body;
         const { data, error } = await supabaseAdmin.from('suppliers').insert({ name, contact_email, phone, address, payment_terms, vat_number, company_reg_number, bank_details }).select().single();
         if (error) return res.status(400).json({ error: error.message });
         const username = body.username || 'system';
@@ -343,7 +365,8 @@ export default async function handler(req: any, res: any) {
       }
       if (path[1] && method === 'PUT') {
         const { data: oldSupplier } = await supabaseAdmin.from('suppliers').select('*').eq('supplier_id', path[1]).single();
-        const { username: _supplierUsername, ...updates } = body;
+        const updates: any = {};
+        for (const k of ['name', 'contact_email', 'phone', 'address', 'payment_terms', 'vat_number', 'company_reg_number', 'bank_details']) if (body[k] !== undefined) updates[k] = body[k];
         const username = body.username || 'system';
         const { data, error } = await supabaseAdmin.from('suppliers').update(updates).eq('supplier_id', path[1]).select().single();
         if (error) return res.status(400).json({ error: error.message });
@@ -375,8 +398,7 @@ export default async function handler(req: any, res: any) {
         if (!po) {
           const now = new Date();
           const year = now.getFullYear();
-          const ts = String(Date.now()).slice(-6);
-          const po_number = `PO-${year}-${ts}`;
+          const po_number = `PO-${year}-${String(crypto.randomInt(0, 1_000_000)).padStart(6, '0')}`;
           const { data: newPo, error: createError } = await supabaseAdmin.from('purchase_orders').insert({ po_number, supplier_id, store_id, status: 'draft', created_by, ...(expected_delivery_date ? { expected_delivery_date } : {}) }).select().single();
           if (createError) return res.status(400).json({ error: createError.message });
           po = newPo;
@@ -402,8 +424,10 @@ export default async function handler(req: any, res: any) {
       }
       if (path[1] && path[2] === 'lock' && method === 'PUT') {
         const { data: poDetails } = await supabaseAdmin.from('purchase_orders').select('po_number').eq('po_id', path[1]).single();
-        const { error } = await supabaseAdmin.from('purchase_orders').update({ status: 'ordered', downloaded_at: new Date().toISOString() }).eq('po_id', path[1]);
+        // Only a draft can be locked. Doing it to a received order would let it be received again.
+        const { data: locked, error } = await supabaseAdmin.from('purchase_orders').update({ status: 'ordered', downloaded_at: new Date().toISOString() }).eq('po_id', path[1]).eq('status', 'draft').select('po_id');
         if (error) return res.status(400).json({ error: error.message });
+        if (!locked?.length) return res.status(409).json({ error: 'This order has already been locked' });
         if (poDetails) {
           await supabaseAdmin.from('logbook').insert({ entity: 'Purchase Order', entity_label: poDetails.po_number, field: 'status', old_value: 'draft', new_value: 'ordered (Locked & PDF Downloaded)', username: 'system' });
         }
@@ -616,9 +640,9 @@ export default async function handler(req: any, res: any) {
       if (slug) q = q.eq('slug', slug);
       const { data: tenants } = await q;
       const matches: any[] = [];
-      for (const t of tenants || []) {
-        const { data: users } = await getAdminClient(env, t.schema_name).from('users')
-          .select('user_id, username, full_name, role, pin_hash, assigned_store_id, stores!assigned_store_id(name, store_number)').eq('is_active', true);
+      const staff = await Promise.all((tenants || []).map((t: any) => getAdminClient(env, t.schema_name).from('users')
+        .select('user_id, username, full_name, role, pin_hash, assigned_store_id, stores!assigned_store_id(name, store_number)').eq('is_active', true).then((x) => ({ t, users: x.data }))));
+      for (const { t, users } of staff) {
         const u = (users || []).find((x: any) => verifyPin(pin, x.pin_hash).ok);
         if (u) matches.push({ t, u });
       }
@@ -755,96 +779,18 @@ export default async function handler(req: any, res: any) {
       let receiver: { user_id: string; full_name: string } | null = null;
       if (pin) receiver = await staffByPin(env, req, schema, pin, actor!.deviceId || undefined);
       else if (actor!.via === 'device') return res.status(400).json({ error: 'Enter your PIN' });
-      const { data: po } = await supabaseAdmin.from('purchase_orders').select('store_id, po_number, status').eq('po_id', po_id).maybeSingle();
+      const { data: po } = await supabaseAdmin.from('purchase_orders').select('store_id').eq('po_id', po_id).maybeSingle();
       if (!po) return res.status(404).json({ error: 'PO not found' });
       scopeStore(actor!, po.store_id);
-      if (!['ordered', 'partially_received'].includes(po.status)) return res.status(400).json({ error: 'This order is not waiting for a delivery' });
-      // Validate all receive lines first — no partial state on failure
-      const receiveLines: { plu_id: string; qty: number; poiItem: any }[] = [];
-      for (const item of items) {
-        const { plu_id, qty_received } = item;
-        if (!plu_id || qty_received == null || Number(qty_received) <= 0) continue;
-        const { data: poiItem } = await supabaseAdmin.from('purchase_order_items').select('*').eq('po_id', po_id).eq('plu_id', plu_id).single();
-        if (!poiItem) continue;
-        const remaining = Number(poiItem.quantity_ordered || 0) - Number(poiItem.quantity_received || 0);
-        if (Number(qty_received) > remaining + 1e-9) {
-          return res.status(400).json({ error: `Cannot receive more than ordered (${remaining} remaining for this line)` });
-        }
-        receiveLines.push({ plu_id, qty: Number(qty_received), poiItem });
+      for (const i of items) {
+        if (i.use_by && !isDay(i.use_by)) return res.status(400).json({ error: 'Enter a valid use-by date' });
+        if (i.use_by && !String(i.batch_code || '').trim()) return res.status(400).json({ error: 'Enter the batch number that goes with the use-by date' });
       }
-      let anythingReceived = false;
-      for (const line of receiveLines) {
-        const newQty = Math.round(((line.poiItem.quantity_received || 0) + line.qty) * 1000) / 1000;
-        const { error: qtyErr } = await supabaseAdmin.from('purchase_order_items').update({ quantity_received: newQty }).eq('po_item_id', line.poiItem.po_item_id);
-        if (qtyErr) return res.status(500).json({ error: 'Failed to update received quantity: ' + qtyErr.message });
-        anythingReceived = true;
-        // Check inventory — canonical plu_id key, legacy name-keyed fallback
-        let invItem: any = null;
-        const byPlu = await supabaseAdmin.from('inventory').select('product_id, stock_quantity').eq('store_id', po.store_id).eq('plu_id', line.plu_id).maybeSingle();
-        if (byPlu.data) {
-          invItem = byPlu.data;
-        } else {
-          const legacy = await supabaseAdmin.from('inventory').select('product_id, stock_quantity').eq('store_id', po.store_id).eq('name', line.plu_id).maybeSingle();
-          invItem = legacy?.data ?? null;
-        }
-        if (invItem) {
-          const { error: incErr } = await supabaseAdmin.from('inventory').update({ stock_quantity: (invItem.stock_quantity || 0) + line.qty }).eq('product_id', invItem.product_id);
-          if (incErr) return res.status(500).json({ error: 'Failed to update stock: ' + incErr.message });
-        } else {
-          const { data: pluRow } = await supabaseAdmin.from('plu').select('name').eq('plu_id', line.plu_id).single();
-          const legacyName = pluRow?.name ? await supabaseAdmin.from('inventory').select('product_id, stock_quantity').eq('store_id', po.store_id).eq('name', pluRow.name).maybeSingle() : null;
-          if (legacyName?.data) {
-            const { error: incErr } = await supabaseAdmin.from('inventory').update({ stock_quantity: (legacyName.data.stock_quantity || 0) + line.qty }).eq('product_id', legacyName.data.product_id);
-            if (incErr) return res.status(500).json({ error: 'Failed to update stock: ' + incErr.message });
-          } else {
-            const { error: insErr } = await supabaseAdmin.from('inventory').insert({ store_id: po.store_id, plu_id: line.plu_id, name: pluRow?.name || line.plu_id, stock_quantity: line.qty, price: line.poiItem.cost_price_at_order });
-            if (insErr) return res.status(500).json({ error: 'Failed to create stock row: ' + insErr.message });
-          }
-        }
-      }
-      const { data: allItems } = await supabaseAdmin.from('purchase_order_items').select('quantity_ordered, quantity_received').eq('po_id', po_id);
-      const allFullyReceived = allItems?.every((i) => i.quantity_received >= i.quantity_ordered);
-      const anyReceived = allItems?.some((i) => i.quantity_received > 0);
-      let newStatus = 'ordered';
-      if (allFullyReceived) newStatus = 'received';
-      else if (anyReceived) newStatus = 'partially_received';
-      if (!anythingReceived) return res.json({ success: true, status: newStatus, ...(receiver ? { received_by: receiver.user_id } : {}) });
-      // Audit vs business date split (D6): received_at stamped only on first
-      // receipt (never re-stamped, never user-overridable); delivered_date is
-      // the user-editable business date, defaulting to the receive date.
-      const { data: poForStamp } = await supabaseAdmin.from('purchase_orders').select('received_at, delivered_date').eq('po_id', po_id).single();
-      const firstReceive = !poForStamp?.received_at;
-      const nowIso = new Date().toISOString();
-      const effectiveDeliveredDate = (delivered_date != null && delivered_date !== '')
-        ? delivered_date
-        : (poForStamp?.delivered_date ?? nowIso.slice(0, 10));
-      const poUpdate: Record<string, unknown> = { status: newStatus, delivered_date: effectiveDeliveredDate };
-      if (firstReceive) poUpdate.received_at = nowIso;
-      if (receiver) poUpdate.received_by = receiver.user_id;
-      try {
-        await supabaseAdmin.from('purchase_orders').update(poUpdate).eq('po_id', po_id);
-      } catch {
-        if (receiver) {
-          delete poUpdate.received_by;
-          await supabaseAdmin.from('purchase_orders').update(poUpdate).eq('po_id', po_id);
-        } else {
-          throw new Error('Failed to update purchase order');
-        }
-      }
-      if (receiver) {
-        try {
-          await supabaseAdmin.from('logbook').insert({
-            entity: 'Purchase Order',
-            entity_label: po.po_number || po_id.slice(0, 8),
-            field: 'received_by',
-            old_value: '',
-            new_value: receiver.full_name,
-            username: receiver.full_name,
-            action: 'receive',
-          });
-        } catch { /* logbook write is non-fatal */ }
-      }
-return res.json({ success: true, status: newStatus, delivered_date: effectiveDeliveredDate, ...(receiver ? { received_by: receiver.user_id } : {}) });
+      const { data: done, error: receiveError } = await getAdminClient(env, 'public').rpc('receive_delivery', {
+        p_schema: schema, p: { po_id, delivered_date: delivered_date || null, items, receiver_id: receiver?.user_id ?? null, receiver_name: receiver?.full_name || actor!.name },
+      });
+      if (receiveError) return res.status(400).json({ error: receiveError.message });
+      return res.json({ success: true, ...done });
     }
 
     // Settings: get currency
@@ -912,10 +858,17 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
         if (body[key] !== undefined) updates[key] = body[key];
       }
       if (!Object.keys(updates).length) return res.status(400).json({ error: 'No valid fields to update' });
-      const { data: existing } = await supabaseAdmin.from('loyalty_cards').select('card_id').eq('card_id', path[1]).maybeSingle();
+      const { data: existing } = await supabaseAdmin.from('loyalty_cards').select('card_id, card_number, cashback_balance').eq('card_id', path[1]).maybeSingle();
+      if (updates.cashback_balance !== undefined) {
+        const n = Number(updates.cashback_balance);
+        if (!Number.isFinite(n) || n < 0 || n > 10_000) return res.status(400).json({ error: 'Enter a valid balance' });
+        updates.cashback_balance = Math.round(n * 100) / 100;
+      }
       if (!existing) return res.status(404).json({ error: 'Card not found' });
       const { error } = await supabaseAdmin.from('loyalty_cards').update(updates).eq('card_id', path[1]);
       if (error) return res.status(400).json({ error: error.message });
+      // Cashback is money, so a change by hand is always on record
+      if (updates.cashback_balance !== undefined && updates.cashback_balance !== Number(existing.cashback_balance)) await supabaseAdmin.from('logbook').insert({ entity: 'Loyalty Card', entity_label: existing.card_number, field: 'cashback_balance', old_value: String(existing.cashback_balance), new_value: String(updates.cashback_balance), username });
       return res.json({ success: true });
     }
 
@@ -950,6 +903,9 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
       return res.json({ success: true, duplicate: data.duplicate, transaction: data.transaction });
     }
 
+    // Sales: totals for any period, added up in the database
+    if (route === 'sales/totals' && method === 'GET') return res.json(await totals(env, schema, req.query));
+
     // Sales: list
     if (path[0] === 'sales' && method === 'GET') {
       let query = supabaseAdmin.from('sales_transactions').select('*, sale_items(*)').order('created_at', { ascending: false }).order('transaction_id');
@@ -959,6 +915,13 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
       if (isDay(from)) query = query.gte('created_at', dayStart(from));
       if (isDay(to)) query = query.lte('created_at', dayEnd(to));
       if (req.query.payment_method) query = query.eq('payment_method', req.query.payment_method);
+      if (req.query.limit) {
+        // Head office reads a page at a time. The totals come from sales/totals.
+        const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 100)); const from = Math.max(0, Number(req.query.offset) || 0);
+        const { data, error } = await query.range(from, from + limit - 1);
+        if (error) return res.status(400).json({ error: error.message });
+        return res.json(data);
+      }
       const { data, error } = await fetchAll(query);
       if (error) return res.status(400).json({ error: error.message });
       return res.json(data);
@@ -1038,6 +1001,9 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
         { id: 'sales-summary', title: 'Sales Summary', description: 'Total revenue, transactions, average ticket, discounts, refunds, voids grouped by day/week/month', category: 'Sales' },
         { id: 'sales-by-plu', title: 'Sales by PLU', description: 'Quantity, revenue, discount % per PLU; top/bottom performers', category: 'Sales' },
         { id: 'loyalty', title: 'Loyalty Performance', description: 'Cards issued, active cards, cashback earned/used/redeemed, discount totals', category: 'Loyalty' },
+        { id: 'cash-ups', title: 'Cash-ups', description: 'Expected and counted cash for each till, with differences', category: 'Sales' },
+        { id: 'refunds', title: 'Refunds', description: 'Every refund with its reason, staff member and payment method', category: 'Sales' },
+        { id: 'batches', title: 'Batches and Use-by Dates', description: 'Batches received, supplier, use-by date and status', category: 'Inventory' },
         { id: 'purchase-orders', title: 'Purchase Orders', description: 'PO status, quantities ordered vs received, supplier performance (on-time %)', category: 'Purchasing' },
         { id: 'timesheets', title: 'Timesheets (Clock In/Out)', description: 'Clock-in/out times, hours worked, overtime, missing punches, late/early flags', category: 'Staff' },
         { id: 'stock', title: 'Stock / Inventory', description: 'Current stock, threshold, value, low-stock flag, stock movement (in/out)', category: 'Inventory' },
@@ -1050,84 +1016,20 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
     }
 
     // ---- Reports: sales-summary ----
-    if (path[0] === 'reports' && path[1] === 'sales-summary' && method === 'GET') {
-      try {
-        const storeId = (req.query as any).store_id as string;
-        const dateFrom = (req.query as any).date_from as string || '';
-        const dateTo = (req.query as any).date_to as string || '';
-        const round2 = (n: number) => Math.round(n * 100) / 100;
-        let query = supabaseAdmin.from('sales_transactions').select('*, sale_items(*)').order('created_at').order('transaction_id');
-        if (storeId) query = (query as any).eq('store_id', storeId);
-        if (dateFrom) query = (query as any).gte('created_at', dayStart(dateFrom));
-        if (dateTo) query = (query as any).lte('created_at', dayEnd(dateTo));
-        const { data: transactions, error } = await fetchAll(query);
-        if (error) return res.status(400).json({ error: error.message });
-        const txns = (transactions ?? []) as any[];
-        let totalRevenue = 0;
-        let txnCount = 0;
-        let totalDiscount = 0;
-        let voidCount = 0;
-        const daily: Record<string, { revenue: number; count: number }> = {};
-        for (const tx of txns) {
-          if (tx.status === 'void') { voidCount++; continue; }
-          const amount = Number(tx.total_amount) || 0;
-          const discount = Number(tx.discount_amount) || 0;
-          const created = localDate(tx.created_at);
-          totalRevenue += amount;
-          totalDiscount += discount;
-          txnCount++;
-          if (!daily[created]) daily[created] = { revenue: 0, count: 0 };
-          daily[created].revenue += amount;
-          daily[created].count++;
-        }
-        const avgTicket = txnCount > 0 ? totalRevenue / txnCount : 0;
-        const dailyRows = Object.entries(daily).sort(([a], [b]) => a.localeCompare(b)).map(([date, vals]) => ({ date, revenue: round2(vals.revenue), transactions: vals.count }));
-        const summary = { total_revenue: round2(totalRevenue), transaction_count: txnCount, average_ticket: round2(avgTicket), total_discount: round2(totalDiscount), void_count: voidCount };
-        return res.json({ data: dailyRows, columns: ['date', 'revenue', 'transactions'], summary });
-      } catch (err) {
-        console.error('Sales summary report error:', err);
-        return res.status(500).json({ error: 'Internal server error' });
-      }
+    if (route === 'reports/sales-summary' && method === 'GET') {
+      const t = await totals(env, schema, req.query);
+      return res.json({
+        data: t.days, columns: ['date', 'revenue', 'transactions', 'refunds'],
+        summary: { total_revenue: t.total, transaction_count: t.count, average_ticket: t.count ? Math.round(((t.total + t.refunds) / t.count) * 100) / 100 : 0, total_discount: t.discounts, void_count: t.void_count, refund_count: t.refund_count, total_refunds: t.refunds },
+      });
     }
 
     // ---- Reports: sales-by-plu ----
-    if (path[0] === 'reports' && path[1] === 'sales-by-plu' && method === 'GET') {
-      try {
-        const storeId = (req.query as any).store_id as string;
-        const dateFrom = (req.query as any).date_from as string || '';
-        const dateTo = (req.query as any).date_to as string || '';
-        const round2 = (n: number) => Math.round(n * 100) / 100;
-        let q = supabaseAdmin.from('sales_transactions').select('transaction_id, sale_items(plu_id, plu_name, quantity, unit_price, total_price)').neq('status', 'void').order('created_at').order('transaction_id');
-        if (storeId) q = (q as any).eq('store_id', storeId);
-        if (dateFrom) q = (q as any).gte('created_at', dayStart(dateFrom));
-        if (dateTo) q = (q as any).lte('created_at', dayEnd(dateTo));
-        const { data: txns, error } = await fetchAll(q);
-        if (error) return res.status(400).json({ error: error.message });
-        const map = new Map<string, { plu_id: string | null; plu_name: string; quantity: number; revenue: number; txSet: Set<string>; unitPriceSum: number; count: number }>();
-        for (const tx of (txns as any[]) ?? []) {
-          for (const si of (tx as any).sale_items ?? []) {
-            const key = si.plu_id || si.plu_name;
-            const ent = map.get(key) || { plu_id: si.plu_id || null, plu_name: si.plu_name, quantity: 0, revenue: 0, txSet: new Set<string>(), unitPriceSum: 0, count: 0 };
-            ent.quantity += Number(si.quantity) || 0;
-            ent.revenue += Number(si.total_price) || 0;
-            ent.txSet.add((tx as any).transaction_id);
-            ent.unitPriceSum += Number(si.unit_price) || 0;
-            ent.count++;
-            map.set(key, ent);
-          }
-        }
-        const pluIds = Array.from(map.values()).map((v) => v.plu_id).filter(Boolean) as string[];
-        const pluMap = new Map<string, string>();
-        if (pluIds.length) {
-          const { data: plus } = await supabaseAdmin.from('plu').select('plu_id, plu_number').in('plu_id', pluIds);
-          for (const p of (plus as any[]) ?? []) pluMap.set(p.plu_id, p.plu_number);
-        }
-        const rows = Array.from(map.values()).map((v) => ({ plu_number: v.plu_id ? pluMap.get(v.plu_id) || '—' : '—', plu_name: v.plu_name, quantity: Number(v.quantity.toFixed(3)), revenue: round2(v.revenue), transactions: v.txSet.size, avg_price: v.quantity ? round2(v.revenue / v.quantity) : 0 })).sort((a, b) => b.revenue - a.revenue);
-        return res.json({ data: rows, columns: ['plu_number', 'plu_name', 'quantity', 'revenue', 'transactions', 'avg_price'] });
-      } catch (err) {
-        console.error('sales-by-plu report error:', err);
-        return res.status(500).json({ error: 'Internal server error' });
-      }
+    if (route === 'reports/sales-by-plu' && method === 'GET') {
+      const { store_id, date_from, date_to } = req.query as Record<string, string>;
+      const { data, error } = await getAdminClient(env, 'public').rpc('sales_by_product', { p_schema: schema, p_store: uuidOrNull(store_id), p_from: isDay(date_from) ? dayStart(date_from) : null, p_to: isDay(date_to) ? dayEnd(date_to) : null });
+      if (error) return res.status(400).json({ error: error.message });
+      return res.json({ data, columns: ['plu_number', 'plu_name', 'quantity', 'revenue', 'transactions', 'avg_price'] });
     }
 
     // ---- Reports: loyalty ----
@@ -1151,7 +1053,7 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
           const to = dateTo ? new Date(dayEnd(dateTo)).getTime() : Infinity;
           cardsInRange = cardArr.filter((c) => { const t = new Date(c.created_at).getTime(); return t >= from && t <= to; }).length;
         }
-        let txQ = supabaseAdmin.from('sales_transactions').select('total_amount, discount_amount, cashback_earned, loyalty_card_id, status, created_at, store_id').order('created_at').order('transaction_id');
+        let txQ = supabaseAdmin.from('sales_transactions').select('total_amount, discount_amount, cashback_earned, loyalty_card_id, refund_of, status, created_at, store_id').order('created_at').order('transaction_id');
         if (storeId) txQ = (txQ as any).eq('store_id', storeId);
         if (dateFrom) txQ = (txQ as any).gte('created_at', dayStart(dateFrom));
         if (dateTo) txQ = (txQ as any).lte('created_at', dayEnd(dateTo));
@@ -1159,8 +1061,8 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
         if (txErr) return res.status(400).json({ error: txErr.message });
         const txArr = (txns as any[]) ?? [];
         const valid = txArr.filter((t) => t.status !== 'void');
-        const loyaltyTx = valid.filter((t) => t.loyalty_card_id);
-        const totalTx = valid.length;
+        const loyaltyTx = valid.filter((t) => t.loyalty_card_id && !t.refund_of);
+        const totalTx = valid.filter((t) => !t.refund_of).length;
         const cashbackRedeemed = valid.reduce((s, t) => s + (Number(t.discount_amount) || 0), 0);
         const cashbackEarned = valid.reduce((s, t) => s + (Number(t.cashback_earned) || 0), 0);
         const loyaltyRevenue = loyaltyTx.reduce((s, t) => s + (Number(t.total_amount) || 0), 0);
@@ -1239,50 +1141,12 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
       } catch (err) { console.error('stock report error:', err); return res.status(500).json({ error: 'Internal server error' }); }
     }
 
-    // ---- Reports: cogs (FIFO) ----
-    if (path[0] === 'reports' && path[1] === 'cogs' && method === 'GET') {
-      try {
-        const storeId = (req.query as any).store_id as string;
-        const dateFrom = (req.query as any).date_from as string || '';
-        const dateTo = (req.query as any).date_to as string || '';
-        const round2 = (n: number) => Math.round(n * 100) / 100;
-        const fifoCogs = (layers: Array<{ qty: number; cost: number }>, salesQty: number) => { let rem = salesQty; let cogs = 0; const l = layers.map((x) => ({ ...x })); for (const lay of l) { if (rem <= 0) break; if (lay.qty <= 0) continue; const c = Math.min(lay.qty, rem); cogs += c * lay.cost; lay.qty -= c; rem -= c; } return { cogs: round2(cogs), remaining: l.filter((x) => x.qty > 1e-9) }; };
-        const buildLayers = (items: any[]) => { const m = new Map<string, Array<{ qty: number; cost: number; date: string }>>(); for (const it of items) { if (!it.plu_id || (Number(it.quantity_received) || 0) <= 0) continue; const date = it.purchase_orders?.delivered_date || it.purchase_orders?.received_at || new Date().toISOString(); const arr = m.get(it.plu_id) || []; arr.push({ qty: Number(it.quantity_received), cost: Number(it.cost_price_at_order) || 0, date }); m.set(it.plu_id, arr); } for (const a of m.values()) a.sort((x, y) => new Date(x.date).getTime() - new Date(y.date).getTime()); return m; };
-        let poQ = supabaseAdmin.from('purchase_order_items').select('plu_id, quantity_received, cost_price_at_order, purchase_orders!inner(delivered_date, received_at, status, store_id)').order('po_item_id');
-        poQ = (poQ as any).in('purchase_orders.status', ['received', 'partially_received']);
-        if (storeId) poQ = (poQ as any).eq('purchase_orders.store_id', storeId);
-        const { data: poItems, error: poErr } = await fetchAll(poQ);
-        if (poErr) return res.status(400).json({ error: poErr.message });
-        const layersMap = buildLayers((poItems as any[]) ?? []);
-        let txQ = supabaseAdmin.from('sales_transactions').select('transaction_id, created_at, sale_items(plu_id, plu_name, quantity, total_price)').neq('status', 'void').order('created_at').order('transaction_id');
-        if (storeId) txQ = (txQ as any).eq('store_id', storeId);
-        // Sales before the period are read too: they used up the oldest stock first
-        const fromMs = dateFrom ? Date.parse(dayStart(dateFrom)) : 0;
-        if (dateTo) txQ = (txQ as any).lte('created_at', dayEnd(dateTo));
-        const { data: txns, error: txErr } = await fetchAll(txQ);
-        if (txErr) return res.status(400).json({ error: txErr.message });
-        const agg = new Map<string, { plu_name: string; qty: number; revenue: number; cogs: number }>();
-        const mutable = new Map<string, Array<{ qty: number; cost: number; date: string }>>();
-        for (const [k, v] of layersMap) mutable.set(k, v.map((l) => ({ ...l })));
-        for (const tx of (txns as any[]) ?? []) {
-          for (const si of (tx as any).sale_items ?? []) {
-            const key = si.plu_id || si.plu_name;
-            const qty = Number(si.quantity) || 0;
-            const rev = Number(si.total_price) || 0;
-            const layers = si.plu_id ? mutable.get(si.plu_id) || [] : [];
-            let cogs = 0;
-            if (layers.length && si.plu_id) { const r = fifoCogs(layers as any, qty); cogs = r.cogs; mutable.set(si.plu_id, r.remaining as any); }
-            if (Date.parse(tx.created_at) < fromMs) continue;
-            const ent = agg.get(key) || { plu_name: si.plu_name, qty: 0, revenue: 0, cogs: 0 };
-            ent.qty += qty; ent.revenue += rev; ent.cogs += cogs; agg.set(key, ent);
-          }
-        }
-        const pluIds = Array.from(agg.keys()).filter((k) => /^[0-9a-f-]{36}$/.test(k));
-        const pluNumMap = new Map<string, string>();
-        if (pluIds.length) { const { data: plus } = await supabaseAdmin.from('plu').select('plu_id, plu_number').in('plu_id', pluIds); for (const p of (plus as any[]) ?? []) pluNumMap.set(p.plu_id, p.plu_number); }
-        const rows = Array.from(agg.entries()).map(([key, v]) => { const margin = round2(v.revenue - v.cogs); const marginPct = v.revenue ? Number(((margin / v.revenue) * 100).toFixed(1)) : 0; return { plu_number: pluNumMap.get(key) || (key.length === 36 ? '—' : key), plu_name: v.plu_name, quantity: Number(v.qty.toFixed(3)), revenue: round2(v.revenue), cogs: round2(v.cogs), margin, margin_pct: marginPct }; }).sort((a, b) => b.revenue - a.revenue);
-        return res.json({ data: rows, columns: ['plu_number', 'plu_name', 'quantity', 'revenue', 'cogs', 'margin', 'margin_pct'] });
-      } catch (err) { console.error('cogs report error:', err); return res.status(500).json({ error: 'Internal server error' }); }
+    // ---- Reports: cost of goods, oldest stock first ----
+    if (route === 'reports/cogs' && method === 'GET') {
+      const { store_id, date_from, date_to } = req.query as Record<string, string>;
+      const { data, error } = await getAdminClient(env, 'public').rpc('cost_of_goods', { p_schema: schema, p_store: uuidOrNull(store_id), p_from: isDay(date_from) ? dayStart(date_from) : null, p_to: isDay(date_to) ? dayEnd(date_to) : null });
+      if (error) return res.status(400).json({ error: error.message });
+      return res.json({ data, columns: ['plu_number', 'plu_name', 'quantity', 'revenue', 'cogs', 'margin', 'margin_pct', 'quantity_without_cost'] });
     }
 
     // ---- Reports: goods-in ----
@@ -1313,10 +1177,10 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
     // ---- Reports: plu-list ----
     if (path[0] === 'reports' && path[1] === 'plu-list' && method === 'GET') {
       try {
-        const { data, error } = await supabaseAdmin.from('plu').select('plu_id, plu_number, name, ean, uses_scale, vat_class, headoffice_price, store_001, store_002, store_003, store_004, store_005, store_006, store_007, store_008, store_009, plu_categories(name)').order('plu_number');
+        const { data, error } = await supabaseAdmin.from('plu').select('plu_id, plu_number, name, ean, uses_scale, vat_class, headoffice_price, allergens, plu_categories(name)').order('plu_number');
         if (error) return res.status(400).json({ error: error.message });
-        const rows = ((data as any[]) ?? []).map((p: any) => ({ plu_number: p.plu_number, name: p.name, category: p.plu_categories?.name || 'Uncategorised', ean: p.ean || '—', uses_scale: p.uses_scale ? 'YES' : 'NO', vat_class: p.vat_class, headoffice_price: p.headoffice_price }));
-        return res.json({ data: rows, columns: ['plu_number', 'name', 'category', 'ean', 'uses_scale', 'vat_class', 'headoffice_price'] });
+        const rows = ((data as any[]) ?? []).map((p: any) => ({ plu_number: p.plu_number, name: p.name, category: p.plu_categories?.name || 'Uncategorised', ean: p.ean || '—', uses_scale: p.uses_scale ? 'YES' : 'NO', vat_class: p.vat_class, headoffice_price: p.headoffice_price, allergens: (p.allergens || []).join(', ') || 'None listed' }));
+        return res.json({ data: rows, columns: ['plu_number', 'name', 'category', 'ean', 'uses_scale', 'vat_class', 'headoffice_price', 'allergens'] });
       } catch (err) { console.error('plu-list report error:', err); return res.status(500).json({ error: 'Internal server error' }); }
     }
 
@@ -1334,6 +1198,28 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
       } catch (err) { console.error('users-stores report error:', err); return res.status(500).json({ error: 'Internal server error' }); }
     }
 
+    // ---- Reports: cash-ups, refunds, batches ----
+    if (path[0] === 'reports' && ['cash-ups', 'refunds', 'batches'].includes(path[1]) && method === 'GET') {
+      const { store_id: storeId, date_from: from, date_to: to } = req.query as Record<string, string>;
+      const table = path[1] === 'cash-ups' ? 'cash_ups' : path[1] === 'refunds' ? 'sales_transactions' : 'batches';
+      const at = path[1] === 'cash-ups' ? 'closed_at' : path[1] === 'refunds' ? 'created_at' : 'received_at';
+      const pick = { 'cash-ups': '*, stores(name)', refunds: '*, stores(name), users(full_name), sale_items(plu_name, quantity)', batches: '*, stores(name), suppliers(name), plu(plu_number, name)' }[path[1] as 'refunds'];
+      let q = supabaseAdmin.from(table).select(pick).order(at, { ascending: false }).order(path[1] === 'cash-ups' ? 'cash_up_id' : path[1] === 'refunds' ? 'transaction_id' : 'batch_id');
+      if (path[1] === 'refunds') q = q.not('refund_of', 'is', null);
+      if (storeId) q = q.eq('store_id', storeId);
+      if (isDay(from)) q = q.gte(at, dayStart(from));
+      if (isDay(to)) q = q.lte(at, dayEnd(to));
+      const { data, error } = await fetchAll(q);
+      if (error) return res.status(400).json({ error: error.message });
+      const rows = (data || []).map((r: any): Record<string, unknown> => path[1] === 'cash-ups'
+        ? { closed: localDateTime(r.closed_at), store: r.stores?.name, till: r.till_name || 'Browser till', by: r.closed_by_name || '—', net_sales: Number(r.figures?.net_sales || 0), card: Number(r.figures?.card || 0), refunds: Number(r.figures?.refunds || 0), expected_cash: Number(r.expected_cash), counted_cash: Number(r.counted_cash), difference: Number(r.difference), note: r.note || '' }
+        : path[1] === 'refunds'
+          ? { date: localDateTime(r.created_at), store: r.stores?.name, by: r.users?.full_name || '—', amount: -Number(r.total_amount), method: r.payment_method, items: (r.sale_items || []).map((i: any) => `${-Number(i.quantity)} x ${i.plu_name}`).join('; '), reason: r.payment_note || '' }
+          : { received: localDate(r.received_at), store: r.stores?.name, plu_number: r.plu?.plu_number, plu_name: r.plu?.name, batch: r.batch_code, supplier: r.suppliers?.name || '—', quantity: Number(r.quantity), use_by: r.use_by || '—', status: r.status });
+      const columns = { 'cash-ups': ['closed', 'store', 'till', 'by', 'net_sales', 'card', 'refunds', 'expected_cash', 'counted_cash', 'difference', 'note'], refunds: ['date', 'store', 'by', 'amount', 'method', 'items', 'reason'], batches: ['received', 'store', 'plu_number', 'plu_name', 'batch', 'supplier', 'quantity', 'use_by', 'status'] }[path[1] as 'refunds'];
+      return res.json({ data: rows, columns });
+    }
+
     // ---- Reports: other reports (not yet implemented) ----
     if (path[0] === 'reports' && method === 'GET') {
       return res.status(404).json({ error: 'Report not yet implemented — coming soon' });
@@ -1348,17 +1234,21 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
         ...t,
         plan_name: subMap.get(t.tenant_id)?.plans?.name || null,
         subscription_status: subMap.get(t.tenant_id)?.status || null,
+        trial_ends: subMap.get(t.tenant_id)?.status === 'trial' ? subMap.get(t.tenant_id)?.ends_at || null : null,
       }));
       return res.json(enriched);
     }
 
     // ---- Admin: update tenant ----
     if (path[0] === 'admin' && path[1] === 'tenants' && path[2] && path.length === 3 && method === 'PUT') {
-      const { data: existing } = await supabaseAdmin.from('tenants').select('tenant_id').eq('tenant_id', path[2]).maybeSingle();
+      const { data: existing } = await supabaseAdmin.from('tenants').select('*').eq('tenant_id', path[2]).maybeSingle();
       if (!existing) return res.status(404).json({ error: 'Tenant not found' });
 
       const update: Record<string, any> = {};
       if (body.name !== undefined) update.name = String(body.name).trim();
+      if (update.name === '') return res.status(400).json({ error: 'Enter a company name' });
+      for (const k of ['legal_name', 'contact_email']) if (body[k] !== undefined) update[k] = String(body[k] || '').trim() || null;
+      if (body.is_demo !== undefined) update.is_demo = !!body.is_demo;
       if (body.domain !== undefined) update.domain = body.domain ? String(body.domain).trim() : null;
       if (body.is_active !== undefined) update.is_active = !!body.is_active;
       if (body.slug !== undefined) {
@@ -1370,9 +1260,20 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
         if (clash) return res.status(400).json({ error: 'Slug already in use by another tenant' });
         update.slug = slug;
       }
-      if (body.plan_id !== undefined && body.plan_id) update.plan_id = body.plan_id;
+      if (body.plan_id && body.plan_id !== existing.plan_id) update.plan_id = body.plan_id;
+      for (const k of Object.keys(update)) if (update[k] === (existing as any)[k]) delete update[k];
 
-      if (Object.keys(update).length === 0) return res.status(400).json({ error: 'No fields to update' });
+      // Extending or ending a trial, or making the company a paying customer
+      if (body.trial_ends !== undefined || body.subscription_status !== undefined) {
+        const status = body.subscription_status;
+        if (status !== undefined && !['active', 'trial'].includes(status)) return res.status(400).json({ error: 'Unknown status' });
+        const ends = body.trial_ends ? new Date(body.trial_ends) : null;
+        if (ends && Number.isNaN(ends.getTime())) return res.status(400).json({ error: 'Enter a valid date' });
+        const { error: trialError } = await supabaseAdmin.from('tenant_subscriptions').update({ ...(status ? { status } : {}), ends_at: status === 'active' ? null : ends?.toISOString() ?? null }).eq('tenant_id', path[2]);
+        if (trialError) return res.status(400).json({ error: trialError.message });
+        await audit(env, admin!, 'Subscription changed', path[2], `${status || ''} ${ends ? `trial ends ${localDate(ends)}` : ''}`.trim());
+      }
+      if (Object.keys(update).length === 0) return res.json({ success: true });
 
       const { error: updError } = await supabaseAdmin.from('tenants').update(update).eq('tenant_id', path[2]);
       if (updError) return res.status(400).json({ error: updError.message });
@@ -1381,7 +1282,7 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
         const { data: sub } = await supabaseAdmin.from('tenant_subscriptions').select('subscription_id').eq('tenant_id', path[2]).maybeSingle();
         if (sub) {
           const { error: subError } = await supabaseAdmin.from('tenant_subscriptions')
-            .update({ plan_id: update.plan_id, status: 'active', starts_at: new Date().toISOString() })
+            .update({ plan_id: update.plan_id })
             .eq('subscription_id', sub.subscription_id);
           if (subError) return res.status(400).json({ error: subError.message });
         } else {
@@ -1390,6 +1291,7 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
           if (subError) return res.status(400).json({ error: subError.message });
         }
       }
+      await audit(env, admin!, 'Company changed', path[2], Object.keys(update).map((k) => `${k.replace('_', ' ')}: ${(existing as any)[k] ?? 'none'} to ${update[k] ?? 'none'}`).join(', '));
       return res.json({ success: true });
     }
 
@@ -1399,269 +1301,13 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
       const slug = (req.query.slug as string) || '';
       if (!schema && !slug) return res.status(400).json({ error: 'tenant_schema or slug required' });
       const pub = getSupabaseAdmin();
-      let q = pub.from('tenants').select('name, slug, schema_name').eq('is_active', true);
+      let q = pub.from('tenants').select('name, slug, schema_name, legal_name, contact_email').eq('is_active', true);
       if (schema) q = q.eq('schema_name', schema);
       else q = q.eq('slug', slug);
       const { data: tenant, error } = await q.maybeSingle();
       if (error) return res.status(500).json({ error: error.message });
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       return res.json(tenant);
-    }
-
-    // ---- Public: list active tenants (for loyalty registration) ----
-    if (path[0] === 'public' && path[1] === 'tenants' && method === 'GET') {
-      const { data, error } = await supabaseAdmin.from('tenants')
-        .select('tenant_id, name, slug')
-        .eq('is_active', true)
-        .order('name');
-      if (error) return res.status(500).json({ error: error.message });
-      return res.json(data || []);
-    }
-
-    // ---- Admin: invite tenant main user (when none exists) ----
-    if (path[0] === 'admin' && path[1] === 'tenants' && path[2] && path.length === 4 && path[3] === 'main-user' && method === 'POST') {
-      const { data: tenant } = await supabaseAdmin.from('tenants').select('*').eq('tenant_id', path[2]).maybeSingle();
-      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-      const { email, full_name } = body;
-      if (!email || !full_name) return res.status(400).json({ error: 'email and full_name required' });
-
-      const { data: authUsers } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-      const existing = (authUsers?.users || []).find((u: any) => u.user_metadata?.tenant_schema === tenant.schema_name);
-      if (existing) return res.status(400).json({ error: 'This tenant already has a main user' });
-
-      const { data: inviteData, error: inviteError } = await supabaseAdmin.auth.admin.inviteUserByEmail(email, {
-        data: { ...mergeTenantSchema({}, tenant.schema_name), is_tenant_admin: true, full_name },
-        redirectTo: process.env.APP_URL || req.headers.origin || undefined,
-      });
-      if (inviteError) return res.status(400).json({ error: inviteError.message });
-
-      let warning: string | null = null;
-      try {
-        const tenantAdmin = getSupabaseAdmin(tenant.schema_name);
-        const { error: dbError } = await tenantAdmin.from('users').insert({
-          user_id: inviteData?.user?.id,
-          username: email.split('@')[0],
-          email,
-          full_name,
-          role: 'super_user',
-          is_active: true,
-        });
-        if (dbError) warning = `Invite sent, but tenant profile could not be created: ${dbError.message}`;
-      } catch (e) {
-        warning = `Invite sent, but tenant profile could not be created: ${(e as Error).message}`;
-      }
-      return res.json({ success: true, user_id: inviteData?.user?.id, ...(warning ? { warning } : {}) });
-    }
-
-    // ---- Admin: get tenant main user ----
-    if (path[0] === 'admin' && path[1] === 'tenants' && path[2] && path.length === 4 && path[3] === 'main-user' && method === 'GET') {
-      const { data: tenant } = await supabaseAdmin.from('tenants').select('*').eq('tenant_id', path[2]).maybeSingle();
-      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-
-      let dbRow: any = null;
-      try {
-        const tenantAdmin = getSupabaseAdmin(tenant.schema_name);
-        const { data, error } = await tenantAdmin.from('users')
-          .select('user_id, email, username, full_name, role, is_active, requires_password_change')
-          .eq('role', 'super_user').order('created_at', { ascending: true }).limit(1).maybeSingle();
-        if (!error && data) dbRow = data;
-      } catch { /* tenant schema may not exist yet */ }
-
-      const { data: authUsers } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-      const metaMatch = (authUsers?.users || []).find((u: any) => u.user_metadata?.tenant_schema === tenant.schema_name);
-      const authUser = dbRow
-        ? (authUsers?.users || []).find((u: any) => u.id === dbRow.user_id) || metaMatch
-        : metaMatch;
-
-      if (!authUser && !dbRow) return res.status(404).json({ error: 'No main user found for this tenant' });
-
-      return res.json({
-        user_id: dbRow?.user_id || authUser?.id,
-        email: dbRow?.email || authUser?.email,
-        full_name: dbRow?.full_name || authUser?.user_metadata?.full_name || '',
-        username: dbRow?.username || (authUser?.email ? authUser.email.split('@')[0] : ''),
-        role: dbRow?.role || 'super_user',
-        is_active: dbRow?.is_active ?? true,
-        requires_password_change: !!dbRow?.requires_password_change,
-        auth: {
-          confirmed_at: authUser?.confirmed_at || null,
-          last_sign_in_at: authUser?.last_sign_in_at || null,
-          invited_at: authUser?.created_at || null,
-        },
-      });
-    }
-
-    // ---- Admin: update tenant main user ----
-    if (path[0] === 'admin' && path[1] === 'tenants' && path[2] && path.length === 4 && path[3] === 'main-user' && method === 'PUT') {
-      const { data: tenant } = await supabaseAdmin.from('tenants').select('schema_name').eq('tenant_id', path[2]).maybeSingle();
-      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-      const { user_id, full_name, username, email, is_active } = body;
-      if (!user_id || !full_name || !username || !email) {
-        return res.status(400).json({ error: 'user_id, full_name, username, and email required' });
-      }
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(user_id)) {
-        return res.status(400).json({ error: 'Invalid user_id' });
-      }
-
-      const { data: authUser } = await supabaseAdmin.auth.admin.getUserById(user_id);
-      if (!authUser?.user) return res.status(404).json({ error: 'Auth user not found' });
-
-      // Proactively detect email conflicts before calling updateUserById:
-      // GoTrue can return a generic "Error updating user" message on conflicts,
-      // so check the target email up front for a deterministic result.
-      const emailChanged = email.toLowerCase() !== (authUser.user.email || '').toLowerCase();
-      if (emailChanged) {
-        const { data: authUsers } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-        const conflicting = (authUsers?.users || []).find(
-          (u: any) => u.email?.toLowerCase() === email.toLowerCase() && u.id !== user_id,
-        );
-        if (conflicting) return emailConflictResponse(res, conflicting);
-      }
-
-      const authUpdate: any = { user_metadata: { ...(authUser.user.user_metadata || {}), full_name } };
-      if (emailChanged) authUpdate.email = email;
-      const { error: authError } = await supabaseAdmin.auth.admin.updateUserById(user_id, authUpdate);
-      if (authError) {
-        // Fallback: if the update failed while changing the email, re-check for
-        // a conflict (the error message may not clearly indicate one).
-        if (emailChanged) {
-          const { data: authUsers } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-          const conflicting = (authUsers?.users || []).find(
-            (u: any) => u.email?.toLowerCase() === email.toLowerCase() && u.id !== user_id,
-          );
-          if (conflicting) return emailConflictResponse(res, conflicting);
-        }
-        return res.status(400).json({ error: authError.message });
-      }
-
-      let warning: string | null = null;
-      try {
-        const tenantAdmin = getSupabaseAdmin(tenant.schema_name);
-        const { error: dbError } = await tenantAdmin.from('users')
-          .update({ full_name, username, email, is_active: !!is_active })
-          .eq('user_id', user_id);
-        if (dbError) warning = `Auth user updated, but tenant profile could not be updated: ${dbError.message}`;
-      } catch (e) {
-        warning = `Auth user updated, but tenant profile could not be updated: ${(e as Error).message}`;
-      }
-      return res.json({ success: true, ...(warning ? { warning } : {}) });
-    }
-
-    // ---- Admin: reassign main user to an existing auth user ----
-    if (path[0] === 'admin' && path[1] === 'tenants' && path[2] && path[3] === 'main-user' && path[4] === 'reassign' && method === 'POST') {
-      const { data: tenant } = await supabaseAdmin.from('tenants').select('schema_name').eq('tenant_id', path[2]).maybeSingle();
-      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-      const { existing_user_id } = body;
-      if (!existing_user_id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(existing_user_id)) {
-        return res.status(400).json({ error: 'existing_user_id (UUID) required' });
-      }
-
-      // Get the existing auth user
-      const { data: existingUser, error: getUserError } = await supabaseAdmin.auth.admin.getUserById(existing_user_id);
-      if (getUserError || !existingUser?.user) return res.status(404).json({ error: 'Existing user not found' });
-
-      const user = existingUser.user;
-      const oldTenantSchema = user.user_metadata?.tenant_schema;
-
-      // Update the existing user's metadata to point to this tenant
-      const { error: updateMetaError } = await supabaseAdmin.auth.admin.updateUserById(existing_user_id, {
-        user_metadata: {
-          ...mergeTenantSchema(user.user_metadata || {}, tenant.schema_name),
-          is_tenant_admin: true,
-        },
-      });
-      if (updateMetaError) return res.status(400).json({ error: updateMetaError.message });
-
-      // Deactivate the previous main user for this tenant (if different from the new one)
-      if (oldTenantSchema && oldTenantSchema !== tenant.schema_name) {
-        try {
-          const oldTenantAdmin = getSupabaseAdmin(oldTenantSchema);
-          await oldTenantAdmin.from('users')
-            .update({ is_active: false })
-            .eq('role', 'super_user');
-        } catch {
-          // old tenant schema may not exist or other error - ignore
-        }
-      }
-
-      // Create/update the tenant profile for the new main user
-      let warning: string | null = null;
-      try {
-        const tenantAdmin = getSupabaseAdmin(tenant.schema_name);
-        const { error: dbError } = await tenantAdmin.from('users').upsert({
-          user_id: existing_user_id,
-          username: user.email?.split('@')[0] || 'user',
-          email: user.email,
-          full_name: user.user_metadata?.full_name || '',
-          role: 'super_user',
-          is_active: true,
-        }, { onConflict: 'user_id' });
-        if (dbError) warning = `Main user reassigned, but tenant profile could not be created/updated: ${dbError.message}`;
-      } catch (e) {
-        warning = `Main user reassigned, but tenant profile could not be created/updated: ${(e as Error).message}`;
-      }
-
-      // If user is unconfirmed, send invitation email
-      if (!user.confirmed_at) {
-        const { error: inviteError } = await supabaseAdmin.auth.admin.inviteUserByEmail(user.email!, {
-          data: { ...mergeTenantSchema({}, tenant.schema_name), is_tenant_admin: true },
-          redirectTo: process.env.APP_URL || req.headers.origin || undefined,
-        });
-        if (inviteError) warning = (warning ? warning + '; ' : '') + `Invitation failed: ${inviteError.message}`;
-      }
-
-      return res.json({ success: true, user_id: existing_user_id, ...(warning ? { warning } : {}) });
-    }
-
-    // ---- Admin: resend tenant main user access email ----
-    if (path[0] === 'admin' && path[1] === 'tenants' && path[2] && path[3] === 'main-user' && path[4] === 'resend-invite' && method === 'POST') {
-      const { data: tenant } = await supabaseAdmin.from('tenants').select('schema_name').eq('tenant_id', path[2]).maybeSingle();
-      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-      const { data: authUsers } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-      const authUser = (authUsers?.users || []).find((u: any) => u.user_metadata?.tenant_schema === tenant.schema_name);
-      if (!authUser) return res.status(404).json({ error: 'No main user found for this tenant' });
-
-      if (!authUser.confirmed_at) {
-        const { error: inviteError } = await supabaseAdmin.auth.admin.inviteUserByEmail(authUser.email!, {
-          data: { ...mergeTenantSchema({}, tenant.schema_name), is_tenant_admin: true },
-          redirectTo: process.env.APP_URL || req.headers.origin || undefined,
-        });
-        if (inviteError) return res.status(400).json({ error: inviteError.message });
-        return res.json({ success: true, method: 'invite' });
-      }
-
-      const anon = createClient(process.env.VITE_SUPABASE_URL || '', process.env.VITE_SUPABASE_ANON_KEY || '');
-      const { error: resetError } = await anon.auth.resetPasswordForEmail(authUser.email!, {
-        redirectTo: process.env.APP_URL || req.headers.origin || undefined,
-      });
-      if (resetError) return res.status(400).json({ error: resetError.message });
-      return res.json({ success: true, method: 'recovery' });
-    }
-
-    // ---- Admin: reset tenant main user password ----
-    if (path[0] === 'admin' && path[1] === 'tenants' && path[2] && path[3] === 'main-user' && path[4] === 'reset-password' && method === 'POST') {
-      const { user_id, new_password } = body;
-      if (!user_id || !new_password) return res.status(400).json({ error: 'user_id and new_password required' });
-      if (new_password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(user_id)) {
-        return res.status(400).json({ error: 'Invalid user_id' });
-      }
-      const { data: tenant } = await supabaseAdmin.from('tenants').select('schema_name').eq('tenant_id', path[2]).maybeSingle();
-      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-
-      const { error: authError } = await supabaseAdmin.auth.admin.updateUserById(user_id, { password: new_password });
-      if (authError) return res.status(400).json({ error: authError.message });
-
-      let warning: string | null = null;
-      try {
-        const tenantAdmin = getSupabaseAdmin(tenant.schema_name);
-        const { error: dbError } = await tenantAdmin.from('users')
-          .update({ requires_password_change: true }).eq('user_id', user_id);
-        if (dbError) warning = `Password updated, but force-change flag could not be set: ${dbError.message}`;
-      } catch (e) {
-        warning = `Password updated, but force-change flag could not be set: ${(e as Error).message}`;
-      }
-      return res.json({ success: true, ...(warning ? { warning } : {}) });
     }
 
     // ---- Admin: list stores for a given tenant schema ----
@@ -1678,41 +1324,6 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
       return res.json(data);
     }
 
-    // ---- Admin: provision tenant ----
-    if (path[0] === 'admin' && path[1] === 'provision-tenant' && method === 'POST') {
-      const { name, slug, plan_id, admin_email, admin_name } = body;
-      if (!name || !slug || !plan_id || !admin_email || !admin_name) {
-        return res.status(400).json({ error: 'All fields required' });
-      }
-      const { data: tenantId, error: provisionError } = await supabaseAdmin.rpc('provision_tenant', {
-        p_tenant_name: name, p_slug: slug, p_plan_id: plan_id,
-      });
-      if (provisionError) return res.status(400).json({ error: provisionError.message });
-      const schemaName = `tenant_${tenantId?.toString().replace(/-/g, '')}`;
-      const { data: inviteData, error: inviteError } = await supabaseAdmin.auth.admin.inviteUserByEmail(admin_email, {
-        data: { ...mergeTenantSchema({}, schemaName), is_tenant_admin: true },
-        redirectTo: process.env.APP_URL || req.headers.origin || undefined,
-      });
-      if (inviteError) {
-        return res.json({ tenant_id: tenantId, warning: `Tenant created but invite failed: ${inviteError.message}` });
-      }
-      if (inviteData?.user) {
-        const tenantAdmin = createClient(process.env.VITE_SUPABASE_URL || '', process.env.SERVICE_ROLE || '', {
-          auth: { autoRefreshToken: false, persistSession: false },
-          db: { schema: schemaName },
-        });
-        await tenantAdmin.from('users').insert({
-          user_id: inviteData.user.id,
-          username: admin_email.split('@')[0],
-          email: admin_email,
-          full_name: admin_name,
-          role: 'super_user',
-          is_active: true,
-        });
-      }
-      return res.json({ tenant_id: tenantId, message: 'Tenant provisioned successfully' });
-    }
-
     // ---- Admin: list super users (no pin_hash) ----
     if (path[0] === 'admin' && path[1] === 'super-users' && method === 'GET') {
       const { data, error } = await supabaseAdmin.from('super_users').select('super_user_id, email, full_name, role, is_active, created_at').order('created_at', { ascending: false });
@@ -1726,24 +1337,19 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
       if (!email || !full_name || !role) {
         return res.status(400).json({ error: 'email, full_name, and role required' });
       }
-      const { data: inviteData, error: inviteError } = await supabaseAdmin.auth.admin.inviteUserByEmail(email, {
-        data: { is_super_admin: role === 'super_admin', is_support: role === 'support', full_name },
-        redirectTo: process.env.APP_URL || req.headers.origin || undefined,
-      });
-      if (inviteError) return res.status(400).json({ error: inviteError.message });
-      if (!inviteData?.user) return res.status(400).json({ error: 'Failed to create user' });
-      const { error: insertError } = await supabaseAdmin.from('super_users').insert({
-        super_user_id: inviteData.user.id, email, full_name, role, is_active: true,
-      });
-      if (insertError) return res.status(400).json({ error: insertError.message });
-      return res.json({ success: true, super_user_id: inviteData.user.id });
-    }
-
-    // ---- Admin: list plans ----
-    if (path[0] === 'admin' && path[1] === 'plans' && method === 'GET') {
-      const { data, error } = await supabaseAdmin.from('plans').select('*').order('price');
-      if (error) return res.status(400).json({ error: error.message });
-      return res.json(data);
+      const address = String(email).trim().toLowerCase();
+      if (!['super_admin', 'support'].includes(role)) return res.status(400).json({ error: 'Unknown role' });
+      const known = await findLogin(env, address);
+      let id = known?.id;
+      if (!id) {
+        const { data: inviteData, error: inviteError } = await supabaseAdmin.auth.admin.inviteUserByEmail(address, { data: { full_name }, redirectTo: siteUrl(req) });
+        if (inviteError || !inviteData?.user) return res.status(400).json({ error: inviteError?.message || 'Failed to create user' });
+        id = inviteData.user.id;
+      }
+      const { error: insertError } = await supabaseAdmin.from('super_users').insert({ super_user_id: id, email: address, full_name, role, is_active: true });
+      if (insertError) return res.status(400).json({ error: insertError.code === '23505' ? 'They are already in the team' : insertError.message });
+      await audit(env, admin!, 'Team member invited', null, `${address} as ${role}`);
+      return res.json({ success: true, super_user_id: id });
     }
 
     // ---- Admin: my account ----
@@ -1785,25 +1391,13 @@ return res.json({ success: true, status: newStatus, delivered_date: effectiveDel
       return res.json({ success: true });
     }
 
-    // ---- Admin: change password (uses service_role, bypasses session checks) ----
-    if (path[0] === 'admin' && path[1] === 'settings' && path[2] === 'change-password' && method === 'POST') {
-      const { user_id, new_password } = body;
-      if (!user_id || !new_password) {
-        return res.status(400).json({ error: 'user_id and new_password required' });
-      }
-      if (identity?.kind !== 'jwt' || identity.user.id !== user_id) return res.status(403).json({ error: 'You can only change your own password' });
-      if (String(new_password).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
-      const { error: authError } = await supabaseAdmin.auth.admin.updateUserById(user_id, {
-        password: new_password,
-      });
-      if (authError) return res.status(400).json({ error: authError.message });
-      return res.json({ success: true });
-    }
-
     return res.status(404).json({ error: `Route not found: /api/${path.join('/')}` });
   } catch (err) {
     if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
     console.error('Server error:', err);
+    fault = (err as Error)?.message || String(err);
     return res.status(500).json({ error: 'Internal server error' });
+  } finally {
+    if (fault) await recordError(env, schema, `${method} ${route}`, fault);
   }
 }

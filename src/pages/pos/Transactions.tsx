@@ -5,6 +5,8 @@ import PinPrompt from '../../components/Pos/PinPrompt';
 import { deviceManager } from '../../devices/DeviceManager';
 import { buildReceiptLines, receiptNumber } from '../../devices/escpos';
 import { localToday } from '../../lib/math';
+import { apiFetch } from '../../lib/api';
+import RefundModal from '../../components/Pos/RefundModal';
 
 export default function PosTransactions() {
   const storeId = sessionStorage.getItem('pos_store_id');
@@ -15,13 +17,33 @@ export default function PosTransactions() {
   const [voiding, setVoiding] = useState(false);
   const [askManager, setAskManager] = useState<string | null>(null);
   const addToast = useAppStore((s) => s.addToast);
+  const [refunding, setRefunding] = useState<any>(null);
+  const [receiptNo, setReceiptNo] = useState('');
   const [dateFilter, setDateFilter] = useState(localToday());
 
   useEffect(() => {
     if (storeId) {
       fetchSaleTransactions(storeId, dateFilter);
     }
-  }, [storeId, dateFilter]);
+  }, [storeId, dateFilter, fetchSaleTransactions]);
+
+  const openRefund = async (code: string) => {
+    try {
+      const res = await apiFetch(`/api/sales/receipt/${encodeURIComponent(code)}?store_id=${encodeURIComponent(storeId || '')}`);
+      const j = await res.json();
+      if (!res.ok) return addToast('error', j.error || 'Sale not found');
+      if (j.status === 'void') return addToast('error', 'That sale was voided');
+      setRefunding(j); setReceiptNo('');
+    } catch { addToast('error', 'Refunds need the internet. Try again when the till is online.'); }
+  };
+
+  const refunded = async (refund: any) => {
+    setRefunding(null); setSelectedTx(refund);
+    addToast('success', `${formatCurrency(-Number(refund.total_amount))} refunded`);
+    if (storeId) fetchSaleTransactions(storeId, dateFilter);
+    if (refund.payment_method === 'cash') { const p = await deviceManager.openDrawer(); if (p) addToast('error', `Cash drawer: ${p}`); }
+    if (deviceManager.canPrint) { const p = await deviceManager.print(buildReceiptLines(refund, { name: storeName })); if (p) addToast('error', `Printer: ${p}`); }
+  };
 
   const handleVoid = async (txId: string, pin?: string) => {
     if (!pin && !window.confirm('Void this sale? Stock and loyalty cashback go back to how they were.')) return;
@@ -51,6 +73,10 @@ export default function PosTransactions() {
         <button className="btn btn-ghost" onClick={() => fetchSaleTransactions(storeId!, dateFilter)} disabled={saleTransactionsLoading}>
           Refresh
         </button>
+        <form style={{ display: 'flex', gap: '8px', marginLeft: 'auto' }} onSubmit={(e) => { e.preventDefault(); if (receiptNo.trim()) void openRefund(receiptNo.trim()); }}>
+          <input className="form-input" style={{ width: '190px' }} aria-label="Receipt number" placeholder="Receipt number" value={receiptNo} onChange={(e) => setReceiptNo(e.target.value)} />
+          <button className="btn btn-ghost" disabled={receiptNo.trim().length < 8}>Find to Refund</button>
+        </form>
       </div>
 
       {saleTransactionsLoading ? (
@@ -88,12 +114,15 @@ export default function PosTransactions() {
                     <td>{tx.discount_amount > 0 ? `-${formatCurrency(tx.discount_amount)}` : '—'}</td>
                     <td style={{ textTransform: 'capitalize' }}>{tx.payment_method}</td>
                     <td>
-                      <span className={`badge ${tx.status === 'void' ? 'badge-danger' : tx.status === 'waiting to send' ? 'badge-info' : 'badge-success'}`}>
-                        {tx.status}
+                      <span className={`badge ${tx.refund_of ? 'badge-warning' : tx.status === 'void' ? 'badge-danger' : tx.status === 'waiting to send' ? 'badge-info' : 'badge-success'}`}>
+                        {tx.refund_of && tx.status === 'completed' ? 'refund' : tx.status}
                       </span>
                     </td>
                     <td>
-                      {tx.status === 'completed' && (
+                      {tx.status === 'completed' && !tx.refund_of && (
+                        <button className="btn btn-ghost" style={{ fontSize: '0.75rem', padding: '4px 10px' }} onClick={(e) => { e.stopPropagation(); void openRefund(tx.client_sale_id || tx.transaction_id); }}>Refund</button>
+                      )}
+                      {tx.status === 'completed' && !tx.refund_of && (
                         <button
                           className="btn btn-ghost"
                           style={{ fontSize: '0.75rem', padding: '4px 10px', color: 'var(--error)' }}
@@ -114,6 +143,8 @@ export default function PosTransactions() {
 
       <PinPrompt isOpen={!!askManager} onClose={() => setAskManager(null)} title="Manager PIN to void this sale"
         onSuccess={(_u, pin) => { const id = askManager!; setAskManager(null); void handleVoid(id, pin); }} />
+
+      {refunding && storeId && <RefundModal sale={refunding} storeId={storeId} onClose={() => setRefunding(null)} onDone={refunded} />}
 
       {selectedTx && (
         <div className="card" style={{ marginTop: '16px', padding: '16px' }}>
@@ -148,7 +179,7 @@ export default function PosTransactions() {
           </table>
           {selectedTx.payment_note && (
             <p style={{ marginTop: '8px', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-              Note: {selectedTx.payment_note}
+              {selectedTx.refund_of ? 'Refund reason' : 'Note'}: {selectedTx.payment_note}
             </p>
           )}
         </div>

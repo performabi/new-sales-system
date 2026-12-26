@@ -40,6 +40,9 @@ export interface Plu {
   store_007: number | null;
   store_008: number | null;
   store_009: number | null;
+  /** Stores 010 to 030 */
+  [store: `store_0${string}`]: number | null;
+  allergens?: string[];
   created_at: string;
   created_by?: string | null;
   category_name?: string;
@@ -297,6 +300,10 @@ export interface Tenant {
   created_by?: string | null;
   plan_name?: string;
   subscription_status?: string | null;
+  trial_ends?: string | null;
+  legal_name?: string | null;
+  contact_email?: string | null;
+  is_demo?: boolean;
   user_count?: number;
   store_count?: number;
 }
@@ -308,6 +315,7 @@ export interface TenantPlan {
   price: number;
   max_stores: number;
   max_users: number;
+  trial_days: number;
   features?: Record<string, any>;
   is_active: boolean;
   created_at: string;
@@ -321,4 +329,11 @@ export interface TenantSubscription {
   starts_at: string;
   ends_at?: string | null;
   created_at: string;
+}
+
+/** Added up by the server. Refunds are already taken off the total. */
+export interface SalesTotals {
+  rows: number; count: number; total: number; refunds: number; refund_count: number; void_count: number; review_count: number; discounts: number;
+  methods: Array<{ method: string; count: number; revenue: number }>;
+  days: Array<{ date: string; revenue: number; transactions: number; refunds: number }>;
 }

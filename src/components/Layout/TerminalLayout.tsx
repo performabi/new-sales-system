@@ -1,22 +1,13 @@
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Outlet, useNavigate, useLocation, useParams } from 'react-router-dom';
 import ToastContainer from '../UI/ToastContainer';
 import { useThemeStore } from '../../store/themeStore';
 import { useAuthStore } from '../../store/authStore';
 import { buildPosUrl, clearPosSession, slugify } from '../../lib/posUrl';
 import TillStatusBar from '../Pos/TillStatusBar';
+import { POS_NAV as NAV_ITEMS } from '../../lib/posNav';
 import { desktop } from '../../devices/desktop';
 import './TerminalLayout.css';
-
-const NAV_ITEMS = [
-  { path: '/pos/dashboard',  icon: '🏠', label: 'Home' },
-  { path: '/pos/till',       icon: '🧾', label: 'Till' },
-  { path: '/pos/transactions', icon: '📋', label: 'Transactions' },
-  { path: '/pos/clock',      icon: '⏰', label: 'Clock' },
-  { path: '/pos/checklists', icon: '✅', label: 'Checklists' },
-  { path: '/pos/goods-in',   icon: '🚚', label: 'Goods In' },
-  { path: '/pos/devices',    icon: '🖨️', label: 'Devices' },
-];
 
 function getPosStoreId() {
   const storeId = sessionStorage.getItem('pos_store_id');
@@ -157,7 +148,7 @@ export default function TerminalLayout() {
       </header>
 
       <main className={`terminal-content${isTillPage ? ' terminal-content-till' : ''}`}>
-        <Outlet />
+        <Suspense fallback={<div className="loading-spinner"><div className="spinner" /></div>}><Outlet /></Suspense>
       </main>
 
       {!isTillPage && (

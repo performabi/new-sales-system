@@ -34,7 +34,7 @@ export default function Users() {
     setIsSubmitting(true);
     setError(null);
 
-    let submitError = null;
+    let submitError: string | null;
 
     if (isEditMode && editingUserId) {
       const res = await updateUser(editingUserId, {

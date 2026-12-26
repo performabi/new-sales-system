@@ -31,7 +31,7 @@ export default function Stores() {
     setIsSubmitting(true);
     setError(null);
 
-    let submitError = null;
+    let submitError: string | null;
 
     if (isEditMode && editingStoreId) {
       const res = await updateStore(editingStoreId, {

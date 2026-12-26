@@ -2,6 +2,8 @@
 import crypto from 'crypto';
 import { getAdminClient, HttpError, isPosLoginThrottled, recordPosAttempt, requestIp, sha256, type AuthEnv } from './apiAuth.js';
 import { assertTenant, type Actor } from './access.js';
+import { tillRelease } from './platform.js';
+import { labelFormat } from './shop.js';
 
 export const DEVICE_KINDS = ['scale', 'printer', 'drawer', 'scanner'] as const;
 type Kind = (typeof DEVICE_KINDS)[number];
@@ -92,7 +94,7 @@ export async function handleTills(env: AuthEnv, _req: any, res: any, actor: Acto
 
   if (!path[1] && method === 'GET') {
     const { data, error } = await pub.from('pos_devices')
-      .select('device_id, store_id, name, app_version, pending_count, created_at, last_seen_at, last_sync_at, revoked_at')
+      .select('device_id, store_id, name, app_version, pending_count, problem_count, created_at, last_seen_at, last_sync_at, revoked_at')
       .eq('schema_name', actor.schema).order('created_at', { ascending: false });
     if (error) throw new HttpError(400, error.message);
     return res.json(data);
@@ -140,7 +142,7 @@ async function bundle(env: AuthEnv, actor: Actor) {
   const storeId = actor.storeId!;
   await db.schema('public').rpc('apply_due_plu_changes', { p_schema: actor.schema });
   const tenant = await assertTenant(env, actor.schema);
-  const [store, plu, categories, users, settings, scheduled, cards, devices] = await Promise.all([
+  const [store, plu, categories, users, settings, scheduled, cards, devices, label, update] = await Promise.all([
     db.from('stores').select('store_id, name, address, postcode, vat_number, store_number, is_active').eq('store_id', storeId).maybeSingle().then((r) => r.data),
     everything(db.from('plu').select('*').order('plu_number').order('plu_id')),
     everything(db.from('plu_categories').select('category_id, name').order('name').order('category_id')),
@@ -150,6 +152,8 @@ async function bundle(env: AuthEnv, actor: Actor) {
     everything(db.from('plu_scheduled_changes').select('id, plu_id, payload, scheduled_at').is('applied_at', null).order('scheduled_at').order('id')),
     everything(db.from('loyalty_cards').select('card_id, card_number, customer_name, cashback_balance').eq('is_active', true).order('card_id')),
     readDeviceConfig(env, actor.schema, storeId),
+    labelFormat(env, actor.schema),
+    tillRelease(env),
   ]);
   if (!store?.is_active) throw new HttpError(403, 'This store is closed');
   await getAdminClient(env, 'public').from('pos_devices').update({ last_seen_at: new Date().toISOString() }).eq('device_id', actor.deviceId!);
@@ -157,7 +161,7 @@ async function bundle(env: AuthEnv, actor: Actor) {
   return {
     fetched_at: new Date().toISOString(),
     tenant: { name: tenant.name, slug: tenant.slug, schema: actor.schema },
-    store, plu, categories, users, scheduled, cards, devices,
+    store, plu, categories, users, scheduled, cards, devices, label, update,
     currency: setting('currency') || { symbol: '£', code: 'GBP', notes: [50, 20, 10, 5], coins: [2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01] },
     cashback_percent: setting('loyalty_cashback_percent')?.percent ?? 0,
   };
@@ -204,6 +208,6 @@ async function sync(env: AuthEnv, actor: Actor, body: any) {
   }
 
   const now = new Date().toISOString();
-  await pub.from('pos_devices').update({ last_seen_at: now, last_sync_at: now, pending_count: Math.max(0, Number(body.pending_after) || 0), app_version: String(body.app_version || '').slice(0, 20) || null }).eq('device_id', actor.deviceId!);
+  await pub.from('pos_devices').update({ last_seen_at: now, last_sync_at: now, pending_count: Math.max(0, Number(body.pending_after) || 0), problem_count: Math.max(0, Number(body.problems) || 0), app_version: String(body.app_version || '').slice(0, 20) || null }).eq('device_id', actor.deviceId!);
   return out;
 }

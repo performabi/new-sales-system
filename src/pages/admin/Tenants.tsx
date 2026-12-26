@@ -10,10 +10,6 @@ export default function AdminTenants() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    fetchTenants();
-  }, []);
-
   async function fetchTenants() {
     try {
       const res = await apiFetch('/api/admin/tenants');
@@ -26,6 +22,10 @@ export default function AdminTenants() {
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    fetchTenants();
+  }, []);
 
   return (
     <div>

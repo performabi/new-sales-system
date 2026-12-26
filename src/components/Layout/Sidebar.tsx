@@ -32,6 +32,7 @@ const SECTIONS: Section[] = [
     icon: '🧾',
     items: [
       { path: '/app/sales', icon: '🧾', label: 'Sales Review' },
+      { path: '/app/cash-ups', icon: '💷', label: 'Cash-ups' },
     ],
   },
   {
@@ -41,6 +42,7 @@ const SECTIONS: Section[] = [
       { path: '/app/plu',                     icon: '🏷️', label: 'PLU' },
       { path: '/app/inventory/purchase-orders', icon: '📝', label: 'Purchase Orders' },
       { path: '/app/inventory',               icon: '📦',  label: 'Inventory' },
+      { path: '/app/inventory/batches',       icon: '🥩',  label: 'Batches' },
     ],
   },
   {
@@ -64,6 +66,7 @@ const SECTIONS: Section[] = [
       { path: '/app/setup/currency-config', icon: '💷', label: 'Currency' },
       { path: '/app/setup/cashback-config', icon: '💰', label: 'Cashback' },
       { path: '/app/setup/devices', icon: '🖨️', label: 'Devices' },
+      { path: '/app/setup/scale-labels', icon: '🔖', label: 'Scale Labels' },
     ],
   },
   {
@@ -139,6 +142,9 @@ export default function Sidebar() {
     });
   }, []);
 
+  const support = useAuthStore((s) => s.support);
+  const companies = useAuthStore((s) => s.companies);
+  const openName = support?.name ?? companies.find((c) => c.slug === slug)?.name;
   const handleLogout = async () => {
     await signOut();
     navigate('/');
@@ -149,7 +155,7 @@ export default function Sidebar() {
 
   const handleNavClick = (item: NavItem) => {
     if (item.external) {
-      window.location.href = item.path;
+      window.location.assign(item.path);
     } else {
       navigate(prefixPath(item.path));
     }
@@ -173,6 +179,7 @@ export default function Sidebar() {
           {!sidebarCollapsed && (
             <div className="brand-text" style={{ display: 'flex', flexDirection: 'column' }}>
               <span className="brand-title">HEAD OFFICE</span>
+              {openName && <span style={{ fontWeight: 700, fontSize: '0.95rem' }}>{openName}</span>}
               <span className="brand-user" style={{ fontWeight: 600 }}>{displayName}</span>
               <span className="brand-role" style={{
                 fontSize: '0.72rem',
@@ -191,14 +198,14 @@ export default function Sidebar() {
 
       <nav className="sidebar-nav">
         {/* Terminal — above Dashboard, darker button */}
-        <button
+        {!support && <button
           className={`nav-item terminal-btn ${isActive('/pos/dashboard') ? 'active' : ''}`}
           onClick={() => navigate('/pos/dashboard')}
           title={sidebarCollapsed ? 'Terminal' : undefined}
         >
           <span className="nav-icon">🖥️</span>
           {!sidebarCollapsed && <span className="nav-label">Terminal</span>}
-        </button>
+        </button>}
 
         <div className="sidebar-divider" />
 
@@ -242,6 +249,12 @@ export default function Sidebar() {
       </nav>
 
       <div className="sidebar-footer">
+        {!support && companies.length > 1 && (
+          <button className="nav-item" onClick={() => navigate('/tenant-select')} title={sidebarCollapsed ? 'Switch Company' : undefined}>
+            <span className="nav-icon">🔁</span>
+            {!sidebarCollapsed && <span className="nav-label">Switch Company</span>}
+          </button>
+        )}
         <button
           className="nav-item"
           onClick={() => window.open('/help', '_blank', 'noopener')}

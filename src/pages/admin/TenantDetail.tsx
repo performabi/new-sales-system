@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { apiFetch } from '../../lib/api';
 import type { Tenant, TenantPlan } from '../../types';
+import CompanyTools from './CompanyTools';
 
 interface MainUser {
   user_id: string;
@@ -39,8 +40,14 @@ export default function AdminTenantDetail() {
 
   // Tenant edit form
   const [tName, setTName] = useState('');
+  const [tSlug, setTSlug] = useState('');
   const [tDomain, setTDomain] = useState('');
   const [tPlanId, setTPlanId] = useState('');
+  const [tLegal, setTLegal] = useState('');
+  const [tContact, setTContact] = useState('');
+  const [tDemo, setTDemo] = useState(false);
+  const [tStatus, setTStatus] = useState('');
+  const [tTrial, setTTrial] = useState('');
   const [tIsActive, setTIsActive] = useState(true);
   const [tenantSaving, setTenantSaving] = useState(false);
   const [tenantMsg, setTenantMsg] = useState<string | null>(null);
@@ -72,7 +79,7 @@ export default function AdminTenantDetail() {
     if (!tenantId) return;
     (async () => {
       try {
-        const res = await fetch('/api/admin/tenants');
+        const res = await apiFetch('/api/admin/tenants');
         if (res.ok) {
           const all: Tenant[] = await res.json();
           const found = all.find((t) => t.tenant_id === tenantId) || null;
@@ -80,8 +87,14 @@ export default function AdminTenantDetail() {
           if (found) {
             setTName(found.name);
             setTDomain(found.domain || '');
+            setTSlug(found.slug);
             setTPlanId(found.plan_id || '');
             setTIsActive(found.is_active);
+            setTLegal(found.legal_name || '');
+            setTContact(found.contact_email || '');
+            setTDemo(!!found.is_demo);
+            setTStatus(found.subscription_status === 'trial' ? 'trial' : 'active');
+            setTTrial(found.trial_ends ? found.trial_ends.slice(0, 10) : '');
           }
         }
       } catch {
@@ -92,7 +105,7 @@ export default function AdminTenantDetail() {
     })();
     (async () => {
       try {
-        const res = await fetch('/api/admin/plans');
+        const res = await apiFetch('/api/admin/plans');
         if (res.ok) setPlans(await res.json());
       } catch {
         console.warn('Failed to fetch plans');
@@ -127,16 +140,21 @@ export default function AdminTenantDetail() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: tName,
-          ...(autoSlug ? { slug: autoSlug } : {}),
+          slug: tSlug,
           domain: tDomain,
           plan_id: tPlanId,
           is_active: tIsActive,
+          legal_name: tLegal,
+          contact_email: tContact,
+          is_demo: tDemo,
+          subscription_status: tStatus,
+          trial_ends: tStatus === 'trial' && tTrial ? `${tTrial}T23:59:00Z` : null,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to save');
       setTenantMsg(data.warning || 'Tenant updated');
-      setTenant({ ...tenant, name: tName, ...(autoSlug ? { slug: autoSlug } : {}), domain: tDomain, plan_id: tPlanId, is_active: tIsActive });
+      setTenant({ ...tenant, name: tName, slug: tSlug, domain: tDomain, plan_id: tPlanId, plan_name: plans.find((p) => p.plan_id === tPlanId)?.name ?? tenant.plan_name, subscription_status: tStatus, is_active: tIsActive, legal_name: tLegal, contact_email: tContact, is_demo: tDemo });
     } catch (e) {
       setTenantMsg(`Error: ${(e as Error).message}`);
     } finally {
@@ -183,7 +201,7 @@ export default function AdminTenantDetail() {
     id: string;
     email: string;
     full_name: string;
-    tenant_schema: string | null;
+    active: boolean;
     confirmed_at: string | null;
     last_sign_in_at: string | null;
   } | null>(null);
@@ -259,7 +277,7 @@ export default function AdminTenantDetail() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to invite');
-      setInviteMsg((data.warning ? `${data.warning} ` : '') + 'Invitation email sent');
+      setInviteMsg(data.warning || 'Invitation email sent');
     } catch (e) {
       setInviteMsg(`Error: ${(e as Error).message}`);
     } finally {
@@ -306,7 +324,6 @@ export default function AdminTenantDetail() {
   }
 
   const confirmed = !!mainUser?.auth.confirmed_at;
-  const autoSlug = tName.toLowerCase().trim().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
   const initials = (mainUser?.full_name || mainUser?.email || '?')
     .split(' ')
     .filter(Boolean)
@@ -391,24 +408,30 @@ export default function AdminTenantDetail() {
             </div>
 
             <div>
-              <label className="form-label">Slug</label>
-              <div
-                style={{
-                  padding: '9px 12px',
-                  border: '1px solid var(--border-medium)',
-                  borderRadius: '8px',
-                  background: 'var(--bg-secondary, #f5f5f5)',
-                  fontFamily: 'monospace',
-                  fontSize: '0.9rem',
-                  color: 'var(--text-muted)',
-                  opacity: 0.9,
-                }}
-              >
-                {autoSlug || '—'}
-              </div>
-              <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '4px' }}>
-                Auto-generated from the company name.
-              </p>
+              <label className="form-label" htmlFor="t-status">Subscription</label>
+              <select id="t-status" className="form-input" value={tStatus} onChange={(e) => setTStatus(e.target.value)}><option value="trial">Trial</option><option value="active">Paying customer</option></select>
+            </div>
+
+            {tStatus === 'trial' && <div>
+              <label className="form-label" htmlFor="t-trial">Trial ends</label>
+              <input id="t-trial" className="form-input" type="date" value={tTrial} onChange={(e) => setTTrial(e.target.value)} />
+            </div>}
+
+            <div>
+              <label className="form-label" htmlFor="t-legal">Legal company name</label>
+              <input id="t-legal" className="form-input" value={tLegal} onChange={(e) => setTLegal(e.target.value)} placeholder={`${tName} Ltd`} />
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '4px' }}>Shown in the loyalty terms customers agree to.</p>
+            </div>
+
+            <div>
+              <label className="form-label" htmlFor="t-contact">Customer data contact email</label>
+              <input id="t-contact" className="form-input" type="email" value={tContact} onChange={(e) => setTContact(e.target.value)} />
+            </div>
+
+            <div>
+              <label className="form-label" htmlFor="t-slug">Web address name</label>
+              <input id="t-slug" className="form-input" style={{ fontFamily: 'monospace' }} value={tSlug} onChange={(e) => setTSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))} />
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '4px' }}>Changing it breaks the company's saved links and printed loyalty QR codes.</p>
             </div>
           </div>
 
@@ -421,6 +444,8 @@ export default function AdminTenantDetail() {
               style={{ width: '16px', height: '16px' }}
             />
             <label htmlFor="tenant-active" style={{ fontSize: '0.9rem' }}>Tenant is active</label>
+            <input type="checkbox" id="tenant-demo" checked={tDemo} onChange={(e) => setTDemo(e.target.checked)} style={{ width: '16px', height: '16px', marginLeft: '16px' }} />
+            <label htmlFor="tenant-demo" style={{ fontSize: '0.9rem' }}>This is a demo company</label>
           </div>
 
           <div style={{ marginTop: '20px' }}>
@@ -430,6 +455,8 @@ export default function AdminTenantDetail() {
           </div>
           <StatusMessage msg={tenantMsg} />
         </div>
+
+        <CompanyTools tenant={tenant} />
 
         {/* ---- Main user card ---- */}
         <div className="card">
@@ -615,9 +642,7 @@ export default function AdminTenantDetail() {
             <div style={{ fontWeight: 600 }}>{reassignUser.full_name || '—'}</div>
             <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>{reassignUser.email}</div>
             <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '8px' }}>
-              {reassignUser.tenant_schema
-                ? `Currently main user for tenant: ${reassignUser.tenant_schema}`
-                : 'Not currently a main user for any tenant'}
+              {reassignUser.active ? 'This login already opens another company or the admin area. It will keep that access.' : 'This login does not open any company at the moment.'}
             </div>
             <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '4px' }}>
               Status: {reassignUser.confirmed_at ? 'Confirmed' : 'Pending invitation'}

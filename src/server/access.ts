@@ -2,6 +2,8 @@
 // routeAllowed(); anything not listed for staff needs a manager.
 import { getAdminClient, HttpError, platformRole, verifyPin, hashPin, isPosLoginThrottled, pinThrottleKey, recordPosAttempt, requestIp, type AuthEnv, type Identity } from './apiAuth.js';
 
+import { supportSession } from './platform.js';
+
 export type Role = 'user' | 'admin' | 'super_user' | 'super_admin';
 
 export interface Actor {
@@ -13,6 +15,10 @@ export interface Actor {
   storeId: string | null;
   via: 'jwt' | 'pos' | 'device';
   deviceId: string | null;
+  tenantId?: string;
+  /** The Performa BI team, inside a company through an open support session */
+  support?: boolean;
+  readOnly?: boolean;
 }
 
 export const isManager = (role: string) => role === 'admin' || role === 'super_user' || role === 'super_admin';
@@ -27,7 +33,7 @@ export async function assertTenant(env: AuthEnv, schema: string): Promise<{ tena
 
 /** Membership comes from the company's own users table, never from the user's editable profile. */
 export async function authorizeTenant(env: AuthEnv, identity: Identity, schema: string, staffHeader?: string): Promise<Actor> {
-  await assertTenant(env, schema);
+  const tenant = await assertTenant(env, schema);
   const denied = () => new HttpError(403, 'Not a member of this tenant');
   const users = () => getAdminClient(env, schema).from('users').select('user_id, full_name, role, is_active, assigned_store_id');
 
@@ -53,7 +59,11 @@ export async function authorizeTenant(env: AuthEnv, identity: Identity, schema: 
   }
   const uid = identity.kind === 'pos' ? identity.payload.uid : identity.user.id;
   const { data } = await users().eq('user_id', uid).maybeSingle();
-  if (!data || !data.is_active) throw denied();
+  if (!data || !data.is_active) {
+    const s = identity.kind === 'jwt' ? await supportSession(env, uid, schema) : null;
+    if (!s) throw denied();
+    return { uid, name: `${s.name} (Performa BI)`, role: 'super_admin', schema, storeId: null, via: 'jwt', deviceId: null, tenantId: tenant.tenant_id, support: true, readOnly: s.role !== 'super_admin' };
+  }
   return {
     uid, name: data.full_name, role: data.role as Role, schema,
     storeId: isManager(data.role) ? null : data.assigned_store_id ?? 'none',
@@ -64,17 +74,18 @@ export async function authorizeTenant(env: AuthEnv, identity: Identity, schema: 
 // Method + path a till operator (role "user") may call. Everything else needs a manager.
 const STAFF: Array<[string, RegExp]> = [
   ['GET', /^plu$/], ['GET', /^plu\/ean\/[^/]+$/], ['GET', /^plu_categories$/], ['GET', /^item-sizing$/],
-  ['GET', /^settings\/(currency|devices|receipt|loyalty-cashback-percent)$/],
+  ['GET', /^settings\/(currency|devices|receipt|loyalty-cashback-percent|scale-label)$/],
   ['GET', /^checklists$/], ['GET', /^purchase-orders\/pending$/], ['POST', /^purchase-orders\/receive$/],
   ['GET', /^pos\/clock-status$/], ['POST', /^pos\/clock-in$/], ['PUT', /^pos\/clock-out$/],
   ['GET', /^loyalty-cards\/lookup\/[^/]+$/], ['GET', /^loyalty-notifications\/unseen$/],
   ['GET', /^sales$/], ['POST', /^sales\/create$/], ['POST', /^sales\/void$/],
-  ['POST', /^me\/password-changed$/],
+  ['POST', /^sales\/refund$/], ['GET', /^sales\/receipt\/[^/]+$/], ['GET', /^cash-ups\/now$/], ['POST', /^cash-ups\/(movement|close)$/],
 ];
 const DEVICE_ONLY = /^tills\/(bundle|sync)$/;
 
 export function routeAllowed(actor: Actor, method: string, path: string): boolean {
   if (DEVICE_ONLY.test(path)) return actor.via === 'device';
+  if (actor.readOnly && method !== 'GET') return false;
   if (isManager(actor.role)) return true;
   return STAFF.some(([m, re]) => m === method && re.test(path));
 }

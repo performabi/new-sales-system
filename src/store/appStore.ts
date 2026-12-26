@@ -1,18 +1,12 @@
 // src/store/appStore.ts
 import { create } from 'zustand';
 import type { Store, UserProfile, InventoryItem, Toast, PluCategory, Plu, Supplier, PurchaseOrder, ItemSizing, SupplierProductWithPlu, SuggestedPO, LoyaltyCard, CurrencyConfig, LoyaltyNotification, DeviceConfig } from '../types';
-import { getSupabaseClient } from '../lib/supabaseClient';
 import { useAuthStore } from './authStore';
 import { apiFetch } from '../lib/api';
 
 function getActiveSchema(): string | undefined {
   const auth = useAuthStore.getState();
-  return auth.activeTenantSchema || (auth.user?.user_metadata?.tenant_schema as string | undefined);
-}
-
-function getClient() {
-  const schema = getActiveSchema();
-  return getSupabaseClient(schema);
+  return auth.activeTenantSchema ?? undefined;
 }
 
 /** At a terminal there may be no head office login, so read through the API. */
@@ -153,7 +147,7 @@ interface AppState {
   pendingPOs: any[];
   pendingPOsLoading: boolean;
   fetchPendingPOs: (storeId: string) => Promise<void>;
-  receiveDelivery: (poId: string, items: { plu_id: string; qty_received: number }[], pin: string, deliveredDate?: string) => Promise<{ error: string | null }>;
+  receiveDelivery: (poId: string, items: { plu_id: string; qty_received: number; batch_code?: string; use_by?: string }[], pin: string, deliveredDate?: string) => Promise<{ error: string | null }>;
 
   // Currency Config
   currencyConfig: CurrencyConfig | null;
@@ -220,6 +214,9 @@ export interface BasketItem {
   unit_price: number;
   total_price: number;
   uses_scale: boolean;
+  /** Price printed on a scale label, charged instead of weight x price */
+  line_total?: number;
+  lineId?: string;
 }
 
 export interface BasketTab {
@@ -248,12 +245,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   fetchStores: async () => {
     set({ storesLoading: true });
     try {
-      const supabase = getClient();
-      const { data, error } = await supabase
-        .from('stores')
-        .select('*')
-        .order('store_number', { ascending: true });
-      if (error) throw error;
+      const res = await apiFetch('/api/company/stores');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
       set({ stores: (data as Store[]) ?? [] });
     } catch (err) {
       console.error('fetchStores error:', err);
@@ -265,29 +259,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   addStore: async (store) => {
     try {
-      const supabase = getClient();
-      const userId = useAuthStore.getState().profile?.user_id || null;
-
-      // Calculate next sequential 3-digit store number (e.g. "001", "002"...)
-      const currentStores = get().stores;
-      const numericNumbers = currentStores
-        .map((s) => parseInt(s.store_number || '', 10))
-        .filter((n) => !isNaN(n));
-      const maxNum = numericNumbers.length > 0 ? Math.max(...numericNumbers) : 0;
-      const nextStoreNumber = String(maxNum + 1).padStart(3, '0');
-
-      const storePayload = {
-        ...store,
-        store_number: nextStoreNumber,
-        created_by: userId,
-      };
-
-      const { data, error } = await supabase
-        .from('stores')
-        .insert(storePayload)
-        .select()
-        .single();
-      if (error) return { error: error.message };
+      const res = await apiFetch('/api/company/stores', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(store) });
+      const data = await res.json();
+      if (!res.ok) return { error: data.error || 'Could not add the store' };
+      const nextStoreNumber = (data as Store).store_number ?? '';
       set((s) => ({ stores: [data as Store, ...s.stores].sort((a, b) => (a.store_number ?? '').localeCompare(b.store_number ?? '')) }));
       const logFields: { field: string; value: string }[] = [
         { field: 'name', value: store.name },
@@ -318,14 +293,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateStore: async (id, data) => {
     try {
-      const supabase = getClient();
-      // Capture old values before update for logging
       const oldStore = get().stores.find((s) => s.store_id === id);
-      const { error } = await supabase
-        .from('stores')
-        .update(data)
-        .eq('store_id', id);
-      if (error) return { error: error.message };
+      const res = await apiFetch(`/api/company/stores/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+      if (!res.ok) return { error: (await res.json()).error || 'Could not save the store' };
       set((s) => ({
         stores: s.stores.map((st) =>
           st.store_id === id ? { ...st, ...data } : st,
@@ -357,13 +327,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   deleteStore: async (id) => {
     try {
-      const supabase = getClient();
       const deletedStore = get().stores.find((s) => s.store_id === id);
-      const { error } = await supabase
-        .from('stores')
-        .delete()
-        .eq('store_id', id);
-      if (error) return { error: error.message };
+      const res = await apiFetch(`/api/company/stores/${id}`, { method: 'DELETE' });
+      if (!res.ok) return { error: (await res.json()).error || 'Could not delete the store' };
       // Log deletion
       if (deletedStore) {
         await get().addLogEntry({
@@ -390,12 +356,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   fetchUsers: async () => {
     set({ usersLoading: true });
     try {
-      const supabase = getClient();
-      const { data, error } = await supabase
-        .from('users')
-        .select('user_id, email, username, full_name, role, is_active, requires_password_change, assigned_store_id, created_at, created_by, stores!assigned_store_id(name)')
-        .order('full_name');
-      if (error) throw error;
+      const res = await apiFetch('/api/users');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
       const mapped = (data ?? []).map((u: any) => ({
         ...u,
         assigned_store_name: u.stores?.name ?? 'Head Office',
@@ -596,15 +559,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   fetchInventory: async () => {
     set({ inventoryLoading: true });
     try {
-      const supabase = getClient();
-      let { data, error } = await supabase
-        .from('inventory')
-        .select('*, stores(name), plu(plu_id, plu_number, name, plu_categories(name))');
-      if (error) {
-        // Pre-migration fallback: plu_id column not added yet (008)
-        ({ data, error } = await supabase.from('inventory').select('*, stores(name)'));
-      }
-      if (error) throw error;
+      const res = await apiFetch('/api/company/inventory');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
       const mapped = (data ?? []).map((item: any) => ({
         ...item,
         store_name: item.stores?.name ?? 'Unknown',
@@ -637,23 +594,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({ pluCategories: await res.json() });
         return;
       }
-      const supabase = getClient();
-      const { data, error } = await supabase
-        .from('plu_categories')
-        .select('*')
-        .order('name');
-      if (error) throw error;
-      const userIds = [...new Set(((data as unknown) as PluCategory[] ?? []).map((c) => c.created_by).filter(Boolean))];
-      let userMap = new Map<string, string>();
-      if (userIds.length > 0) {
-        const { data: users } = await supabase
-          .from('users')
-          .select('user_id, username')
-          .in('user_id', userIds);
-        if (users) {
-          userMap = new Map(users.map((u: any) => [u.user_id, u.username]));
-        }
-      }
+      const [res, people] = await Promise.all([apiFetch('/api/plu_categories'), apiFetch('/api/users')]);
+      if (!res.ok) throw new Error('Failed to load categories');
+      const data = await res.json();
+      const userMap = new Map<string, string>(people.ok ? (await people.json()).map((u: any) => [u.user_id, u.username]) : []);
       const mapped = ((data as unknown) as PluCategory[] ?? []).map((cat) => ({
         ...cat,
         creator_username: cat.created_by ? (userMap.get(cat.created_by) ?? null) : null,
@@ -875,12 +819,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   getNextPluNumber: async () => {
     try {
-      const supabase = getClient();
-      const { data } = await supabase
-        .from('plu')
-        .select('plu_number')
-        .order('created_at', { ascending: false });
-      const nums = (data ?? []).map((r: any) => parseInt(r.plu_number, 10)).filter((n) => !isNaN(n));
+      const res = await apiFetch('/api/plu');
+      const data = res.ok ? await res.json() : [];
+      const nums = (data ?? []).map((r: any) => parseInt(r.plu_number, 10)).filter((n: number) => !isNaN(n));
       const max = nums.length > 0 ? Math.max(...nums) : 0;
       return String(max + 1).padStart(3, '0');
     } catch {
@@ -1707,28 +1648,29 @@ export const useAppStore = create<AppState>((set, get) => ({
     const tab = state.basketTabs.find((t) => t.tabId === state.activeTabId);
     if (!tab) return state;
     const qty = item.quantity ?? 1;
-    const existing = tab.items.find((i: any) => i.plu_id === item.plu_id);
+    // A labelled pack keeps its own price, so it is always its own line
+    const existing = item.line_total === undefined && tab.items.find((i: any) => i.plu_id === item.plu_id && i.line_total === undefined);
     if (existing) {
       existing.quantity = Math.round((existing.quantity + qty) * 1000) / 1000;
     } else {
-      tab.items.push({ ...item, quantity: qty });
+      tab.items.push({ ...item, quantity: qty, lineId: item.line_total === undefined ? item.plu_id : crypto.randomUUID() });
     }
     return { basketTabs: [...state.basketTabs] };
   }),
 
-  updateBasketItemQty: (pluId, qty) => set((state) => {
+  updateBasketItemQty: (lineId, qty) => set((state) => {
     const tab = state.basketTabs.find((t) => t.tabId === state.activeTabId);
     if (!tab) return state;
-    const item = tab.items.find((i: any) => i.plu_id === pluId);
+    const item = tab.items.find((i: any) => i.lineId === lineId);
     if (item) item.quantity = Math.max(0, Math.round(qty * 1000) / 1000);
     tab.items = tab.items.filter((i: any) => i.quantity > 0);
     return { basketTabs: [...state.basketTabs] };
   }),
 
-  removeFromBasket: (pluId) => set((state) => {
+  removeFromBasket: (lineId) => set((state) => {
     const tab = state.basketTabs.find((t) => t.tabId === state.activeTabId);
     if (!tab) return state;
-    tab.items = tab.items.filter((i: any) => i.plu_id !== pluId);
+    tab.items = tab.items.filter((i: any) => i.lineId !== lineId);
     return { basketTabs: [...state.basketTabs] };
   }),
 
@@ -1798,4 +1740,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 }));
 
-
+// Opening another company starts from an empty memory
+useAuthStore.subscribe((now, before) => {
+  if (now.activeTenantSchema !== before.activeTenantSchema && before.activeTenantSchema) useAppStore.setState({ ...useAppStore.getInitialState(), sidebarCollapsed: useAppStore.getState().sidebarCollapsed }, true);
+});

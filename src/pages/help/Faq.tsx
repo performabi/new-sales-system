@@ -3,6 +3,8 @@ import { useMemo, useState } from 'react';
 interface Article {
   q: string;
   a: string;
+  /** Numbered steps, shown under the answer */
+  steps?: string[];
 }
 
 interface Section {
@@ -24,7 +26,7 @@ const SECTIONS: Section[] = [
       },
       {
         q: 'My PIN was rejected. What should I do?',
-        a: 'Check you are typing the exact PIN set for your user account in Head Office (Setup → Users). PINs are unique per tenant. After too many incorrect attempts the server locks your PIN for 15 minutes to prevent guessing — wait for the lockout to clear before trying again.',
+        a: 'Check you are typing the exact PIN set for your user account in Head Office (Setup → Users). PINs are unique per tenant. After too many wrong PINs the till stops accepting them for a while to prevent guessing. Wait for the time shown, then try again.',
       },
       {
         q: 'How do I change my PIN?',
@@ -32,11 +34,11 @@ const SECTIONS: Section[] = [
       },
       {
         q: 'How do I reset a forgotten password?',
-        a: 'Use the reset-password link on the login page to reset via email. Tenant admins can also resend invites or reset passwords from Setup → Users, and platform admins from Admin → Tenants → the tenant detail page.',
+        a: 'On the login page press Forgot Password and type the email you sign in with. If that email belongs to an active user, a link arrives within a few minutes. Open it, choose a new password, then sign in again: every other device is signed out. For safety the page shows the same message for every email, so if nothing arrives, check the junk folder, then ask your manager whether you are set up in Setup → Users.',
       },
       {
         q: 'I belong to several businesses. How do I pick which one to open?',
-        a: 'After signing in, users with access to multiple tenants are shown the tenant-selection screen. Choose the tenant whose Head Office you want to open; staff with a single assigned store are sent straight to the POS terminal.',
+        a: 'After signing in you are shown the businesses you are a user of. Choose the one to open. You never see a business that has not added you, and each one is kept fully separate.',
       },
     ],
   },
@@ -55,7 +57,7 @@ const SECTIONS: Section[] = [
       },
       {
         q: 'How do I apply a barcode scan?',
-        a: 'Type or scan a barcode into the scan box at the top of the till. The system looks up the matching product (EAN) and adds it to the active basket. Loyalty card QR codes are handled by the loyalty: prefix flow.',
+        a: 'Type or scan a barcode into the scan box at the top of the till. The system looks up the matching product (EAN) and adds it to the active basket. A customer\'s loyalty QR code can be scanned the same way once a basket is open.',
       },
       {
         q: 'How do discounts work?',
@@ -74,8 +76,38 @@ const SECTIONS: Section[] = [
         a: 'After a sale completes, the receipt window opens. "Print Receipt" sends the receipt to the configured ESC/POS printer when one is connected; in a browser without a connected printer, the normal print window opens.',
       },
       {
+        q: 'How do I refund a customer?',
+        a: 'Refunds need the internet and a manager PIN.',
+        steps: [
+          'On the till open Transactions. Find the sale by date, or type the number printed after "Receipt" and press Find to Refund.',
+          'Press Refund, then enter how much of each product to refund.',
+          'Tick "Back on sale" only if the product can be sold again. That puts it back into stock.',
+          'Choose the reason and how to give the money back. For a card, refund it on the card machine first.',
+          'Press Refund and enter the manager PIN if asked. Cashback on the loyalty card is corrected by itself.',
+        ],
+      },
+      {
+        q: 'How do I cash up at the end of the day?',
+        a: 'Each till is counted on its own. Cashing up needs the internet.',
+        steps: [
+          'On the till open Cash-up.',
+          'Type how many of each note and coin are in the drawer.',
+          'Check the difference. The till shows what should be there and whether you are over or short.',
+          'Enter the float to leave for tomorrow. The till shows how much goes to the bank.',
+          'Press Close Cash-up and enter your PIN.',
+        ],
+      },
+      {
+        q: 'I took cash out of the drawer for something. What do I do?',
+        a: 'Open Cash-up, press Take Cash Out, enter the amount and what it was for. The end-of-day figures then allow for it. Use Put Cash In when you add change.',
+      },
+      {
+        q: 'How do I check what allergens a product contains?',
+        a: 'Press Allergens at the top of the till and search for the product. "None recorded" means nobody has listed any. It does not mean the product is safe. Head Office sets allergens in PLU, on each product.',
+      },
+      {
         q: 'How do I void a sale?',
-        a: 'Open Transactions on the terminal, find the sale and choose Void. Staff need a manager to type their PIN. Stock and loyalty cashback go back to how they were. Voiding needs the internet.',
+        a: 'Open Transactions on the terminal, find the sale and choose Void. Staff need a manager to type their PIN. Stock and loyalty cashback go back to how they were. Voiding cancels the whole sale and needs the internet. To give back part of a sale, use Refund.',
       },
     ],
   },
@@ -97,6 +129,14 @@ const SECTIONS: Section[] = [
         a: 'Use Goods In on the terminal. It lists pending (ordered) purchase orders for your store. Enter the received quantity per line (capped at the remaining ordered amount), the delivered date, and confirm with your PIN. Inventory stock updates automatically and the PO moves to received or partially received.',
       },
       {
+        q: 'How do I record batch numbers and use-by dates?',
+        a: 'When you receive a delivery in Goods In, type the batch number and use-by date from the label next to each product. Head Office → Batches shows what is close to its date.',
+      },
+      {
+        q: 'A supplier has recalled a batch. What do I do?',
+        a: 'Head Office → Batches. Find the batch and press Trace to see how much of the product was sold while it was in the shop, and which loyalty customers bought it. Then press Withdraw and remove it from sale.',
+      },
+      {
         q: 'How does stock change automatically?',
         a: 'Inventory updates automatically with every sale (quantities deducted), every void (restored), and every goods-in receipt (stock added). Track current levels in Head Office → Inventory, where low stock (≤ 5) is highlighted.',
       },
@@ -110,6 +150,14 @@ const SECTIONS: Section[] = [
       {
         q: 'How do I add a new product (PLU)?',
         a: 'Head Office → PLU → Add. Enter the PLU number (must be unique), name, category, VAT class, an optional EAN barcode, a head-office price, and per-store prices if they differ. Toggle "sold by weight" for scale products. Every change is recorded in the Logbook.',
+      },
+      {
+        q: 'How do I add many products at once?',
+        a: 'Head Office → PLU → Import from Spreadsheet. Download the template, fill it in with Excel or Google Sheets, save it as CSV and choose the file. You see any problems before anything is saved. A product number that already exists is updated.',
+      },
+      {
+        q: 'Where do I see the cash-ups?',
+        a: 'Head Office → Sales → Cash-ups lists every cash-up from every till, with the difference. Click one for the full figures. The Cash-ups and Refunds reports can be downloaded as PDF or CSV.',
       },
       {
         q: 'How do per-store prices work?',
@@ -158,24 +206,144 @@ const SECTIONS: Section[] = [
   },
   {
     id: 'devices',
-    title: 'Peripherals (Devices)',
+    title: 'Setting Up Your Till and Devices',
     icon: '🖨️',
     articles: [
       {
-        q: 'How do I configure the scale?',
-        a: 'Head Office → Setup → Devices: pick the store, tick Weighing scale and choose the model. On the till, open Devices and press Find My Scale. You should see the live weight.',
+        q: 'What do I need before I start?',
+        a: 'Setting up takes three stages: choose your devices in Head Office, install the till, then connect the devices on the till. Have these ready:',
+        steps: [
+          'A Windows PC with internet access and permission to install apps.',
+          'The till installer sent to you by Performa BI.',
+          'A Head Office login (admin) and a staff PIN.',
+          'Your scale, receipt printer, cash drawer and barcode scanner, plugged in and switched on.',
+        ],
       },
       {
-        q: 'How do I set up the receipt printer?',
-        a: 'Head Office → Setup → Devices: tick Receipt printer and choose the model. On the till, open Devices, choose how it is connected (USB, serial or network) and press Print Test.',
+        q: 'Stage 1: How do I choose my devices in Head Office?',
+        a: 'Do this once for each store.',
+        steps: [
+          'Sign in to Head Office and open Setup, then Devices.',
+          'Pick the store at the top.',
+          'Tick each device the store has: Weighing scale, Receipt printer, Cash drawer, Barcode scanner.',
+          'Choose the model next to each one.',
+          'Press Save Devices.',
+        ],
       },
       {
-        q: 'How does the cash drawer open?',
-        a: 'It opens by itself after a cash sale. Plug it into the receipt printer and tick Cash drawer in Head Office → Setup → Devices.',
+        q: 'Stage 2: How do I install the till and link it to my store?',
+        a: 'The till code works once and lasts 15 minutes, so install the app first.',
+        steps: [
+          'Run the installer on the shop PC. Windows may say the publisher is unknown. Continue only if the file came directly from Performa BI.',
+          'Open Performa Till. It asks for a till code.',
+          'In Head Office open Setup, then Devices. Pick the store, press Add Till, name the till and press Get Code.',
+          'Type the code on the till and press Set Up Till.',
+          'Enter your PIN. The bar at the top should say "Online. Everything is sent."',
+        ],
       },
       {
-        q: 'What happens if no hardware is connected?',
-        a: 'You can always keep selling: type the weight if the scale is not working, and reprint a receipt later from Transactions. The till never makes up a weight.',
+        q: 'Stage 3: How do I connect the scale?',
+        a: 'Connect the scale to the PC with its serial cable, or a USB-to-serial adapter. Set the scale to kilograms.',
+        steps: [
+          'On the till, open Devices.',
+          'Put something on the scale and press Find My Scale.',
+          'The live weight should appear and say "steady" when the item stops moving.',
+          'If it is not found, choose the port yourself from the list next to the button.',
+        ],
+      },
+      {
+        q: 'Stage 3: How do I connect the receipt printer?',
+        a: 'For a USB printer, first install its driver so it appears in Windows under Printers.',
+        steps: [
+          'On the till, open Devices and find Receipt printer.',
+          'Choose how it is connected: USB (Windows printer), Serial cable (COM port) or Network (IP address).',
+          'Choose the printer or port from the list, or type the IP address.',
+          'Press Print Test. A short receipt should print with a £ sign on it.',
+        ],
+      },
+      {
+        q: 'Stage 3: How do I connect the cash drawer?',
+        a: 'The drawer plugs into the receipt printer, not the PC, so get the printer working first. After that it opens by itself after every cash sale.',
+        steps: [
+          'Plug the drawer cable into the drawer socket on the back of the printer.',
+          'On the till, open Devices and press Open Drawer.',
+          'If it stays shut, go to Head Office, Setup, Devices and choose the "second connector" model instead.',
+        ],
+      },
+      {
+        q: 'Stage 3: How do I connect the barcode scanner?',
+        a: 'Plug it into a USB port. It needs no setup. To check it, open Devices on the till, click the Scanner test box and scan any product. The number should appear.',
+      },
+      {
+        q: 'How do I connect the card machine?',
+        a: 'The card machine is not linked to the till. Take the payment on the card machine first, then choose Card or Contactless on the till and confirm once the machine says approved.',
+      },
+      {
+        q: 'How do I make the till read labels from my counter scale?',
+        a: 'Head Office → Setup → Scale Labels. Turn it on, choose the pattern your scale prints, then scan a real label into the test box. It should show the right product and price. The product number on the scale must match the PLU number in Head Office.',
+      },
+      {
+        q: 'How do I update the till app?',
+        a: 'When a new version is ready, "Update" appears in the bar at the top of the installed till. Finish any open baskets, then press it. The till closes and opens again by itself. Saved sales are kept.',
+      },
+      {
+        q: 'How do I check that everything works?',
+        a: 'Make one small test sale before you open:',
+        steps: [
+          'Start a sale and weigh a product. The weight should fill in by itself.',
+          'Scan a product with a barcode.',
+          'Pay with cash. The drawer should open.',
+          'Print the receipt.',
+          'Open Transactions and void the test sale. It asks for a manager PIN.',
+        ],
+      },
+      {
+        q: 'The scale is not found. What should I check?',
+        a: 'Work through these in order:',
+        steps: [
+          'The scale is switched on and its cable is pushed in at both ends.',
+          'The right model is chosen in Head Office, Setup, Devices.',
+          'No other program on the PC is using the scale. Close it if so.',
+          'If you use a USB-to-serial adapter, its driver is installed.',
+          'If the till says the scale is set to pounds, change the scale to kilograms.',
+          'You can keep selling in the meantime: type the weight in the Weigh Item window.',
+        ],
+      },
+      {
+        q: 'The printer does not print. What should I check?',
+        a: 'Work through these in order:',
+        steps: [
+          'The printer is on, has paper and its lid is closed.',
+          'For USB, Windows can print its own test page to it. If not, reinstall the driver.',
+          'For network, the IP address is right and the PC is on the same network.',
+          'For serial, the right COM port is chosen.',
+          'You can print a missed receipt later: open Transactions, choose the sale and press Reprint.',
+        ],
+      },
+      {
+        q: 'I changed the devices in Head Office but the till has not updated',
+        a: 'The till checks for changes every few minutes. To update it at once, press Send now in the bar at the top of the till.',
+      },
+      {
+        q: 'What happens if the internet goes down?',
+        a: 'The installed till keeps selling, weighing, printing and clocking staff in and out. Sales are saved on the PC and sent when the internet returns. Spending cashback, voids and Goods In need the internet. This applies to the installed till only, not the till in a web browser.',
+      },
+      {
+        q: 'How do I move a till to a new PC?',
+        a: 'Unsent sales stay on the old PC, so send them first.',
+        steps: [
+          'On the old till, press Send now and wait for "Online. Everything is sent."',
+          'In Head Office open Setup, then Devices, and press Disconnect next to that till.',
+          'Install the till on the new PC and link it with a new code from Add Till.',
+        ],
+      },
+      {
+        q: 'Can I use devices with the till in a web browser?',
+        a: 'Partly. In Chrome or Edge, a scale or printer on a serial port can be linked from Devices with Connect Scale and Connect Printer. For USB or network printers, and to keep selling offline, use the installed till.',
+      },
+      {
+        q: 'My scale or printer model is not in the list',
+        a: 'Email Performa BI with the make and model. Once we add it, it appears in your list without installing anything again.',
       },
     ],
   },
@@ -201,11 +369,23 @@ const SECTIONS: Section[] = [
     articles: [
       {
         q: 'How do I create a new customer/tenant?',
-        a: 'Log in as a super-admin, go to Admin → Tenants → Provision New Company. Enter the business name, URL slug and plan, plus the admin email/name. The system creates the tenant schema and emails an invite to the new admin.',
+        a: 'Log in as a super-admin, go to Admin → Tenants → Provision New Company. Enter the business name, plan, first store and main user. The system creates the company and emails an invite. If the main user already has a login, it opens the new company too.',
+      },
+      {
+        q: 'How do I open a customer\'s Head Office to help them?',
+        a: 'Admin → Tenants → choose the company → Open Head Office. Give a reason. Access lasts 60 minutes, and the company sees your name and reason in its Logbook. Everything you change is listed in Admin → Activity. Support staff can look but not change anything.',
+      },
+      {
+        q: 'How do I prepare a company for a demonstration?',
+        a: 'Admin → Tenants → choose the company. Tick "This is a demo company" and save, then press Load Demo Data. It replaces all sales in that company with 30 days of made-up ones. Only use it on a company with no real sales.',
+      },
+      {
+        q: 'How do I back up a company?',
+        a: 'Admin → Tenants → choose the company → Download Backup. The file holds everything except PINs and passwords, so store it safely. Restore Backup puts it into a new, empty company.',
       },
       {
         q: 'What are the subscription plans?',
-        a: 'Plans define the maximum stores and users and the trial period for each customer. They are managed in Admin → Plans and assigned when provisioning or editing a tenant.',
+        a: 'Plans define the maximum stores and users and the trial period for each customer. They are managed in Admin → Plans and chosen when you create or edit a company. A company at its limit cannot add more stores or users. When a trial ends, the company sees a notice, but its tills keep working.',
       },
       {
         q: 'How do I manage the platform team?',
@@ -227,6 +407,7 @@ export default function Faq() {
         articles: section.articles.filter((a) =>
           a.q.toLowerCase().includes(q) ||
           a.a.toLowerCase().includes(q) ||
+          a.steps?.some((step) => step.toLowerCase().includes(q)) ||
           section.title.toLowerCase().includes(q),
         ),
       }))
@@ -299,6 +480,11 @@ export default function Faq() {
                 <p style={{ color: 'var(--text-muted)', marginTop: '10px', lineHeight: 1.6 }}>
                   {article.a}
                 </p>
+                {article.steps && (
+                  <ol style={{ color: 'var(--text-muted)', margin: '8px 0 4px', paddingLeft: '24px', lineHeight: 1.7 }}>
+                    {article.steps.map((step) => <li key={step}>{step}</li>)}
+                  </ol>
+                )}
               </details>
             ))}
           </div>

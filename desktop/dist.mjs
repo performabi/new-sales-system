@@ -1,4 +1,6 @@
 // Builds the Windows installer. Works on Windows, and on Linux without Wine.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
@@ -10,4 +12,8 @@ if (process.platform === 'linux') {
 }
 const { build, Platform, Arch } = require('electron-builder');
 const files = await build({ targets: Platform.WINDOWS.createTarget('nsis', Arch.x64), publish: 'never' });
-console.log('\nInstaller:', files.filter((f) => f.endsWith('.exe')).join('\n'));
+for (const f of files.filter((x) => x.endsWith('.exe'))) {
+  console.log('\nInstaller:', f);
+  // Paste this into Admin, Tills and Devices, Till Updates
+  console.log('Checksum: ', createHash('sha512').update(readFileSync(f)).digest('hex'));
+}

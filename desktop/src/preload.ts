@@ -12,6 +12,7 @@ const api: PosDesktop = {
   syncNow: () => ipcRenderer.invoke('sync'),
   problems: () => ipcRenderer.invoke('problems'),
   pair: (server, code) => ipcRenderer.invoke('pair', server, code),
+  update: () => ipcRenderer.invoke('update'),
   devices: {
     state: () => ipcRenderer.invoke('devices:state'),
     onState: listen('devices'),

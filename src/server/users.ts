@@ -1,7 +1,8 @@
 // Staff accounts for one company. Every action first proves that the target
 // belongs to the caller's company, because the auth accounts are shared.
-import { createClient } from '@supabase/supabase-js';
-import { getAdminClient, HttpError, platformRole, type AuthEnv } from './apiAuth.js';
+import { getAdminClient, HttpError, type AuthEnv } from './apiAuth.js';
+import { findLogin, passwordProblem, sendAccessEmail, siteUrl } from './account.js';
+import { checkPlanLimit, isShared, SHARED } from './platform.js';
 import { hashPin, pinError, pinInUse, type Actor } from './access.js';
 
 const ROLES = ['user', 'admin', 'super_user'];
@@ -12,29 +13,16 @@ function checkRole(actor: Actor, role: unknown) {
 }
 
 async function target(env: AuthEnv, actor: Actor, id: string) {
-  const { data } = await getAdminClient(env, actor.schema).from('users').select('user_id, email, role').eq('user_id', id).maybeSingle();
+  const { data } = await getAdminClient(env, actor.schema).from('users').select('user_id, email, role, is_active').eq('user_id', id).maybeSingle();
   if (!data) throw new HttpError(404, 'User not found');
   checkRole(actor, data.role);
   return data;
 }
 
-/** True when this login is also used by another company or by the platform team. */
-async function isShared(env: AuthEnv, id: string, schema: string): Promise<boolean> {
-  if (await platformRole(env, id)) return true;
-  const { data: tenants } = await getAdminClient(env, 'public').from('tenants').select('schema_name').neq('schema_name', schema);
-  for (const t of tenants || []) {
-    const { data } = await getAdminClient(env, t.schema_name).from('users').select('user_id').eq('user_id', id).maybeSingle();
-    if (data) return true;
-  }
-  return false;
-}
-
-const SHARED = 'This login is also used elsewhere, so only its owner can change the email or password. Use "Resend invite" to email them a link.';
-
 export async function handleUsers(env: AuthEnv, req: any, res: any, actor: Actor, path: string[], method: string, body: any) {
   const db = getAdminClient(env, actor.schema);
   const auth = getAdminClient(env).auth;
-  const redirectTo = process.env.APP_URL || req.headers.origin || undefined;
+  const redirectTo = siteUrl(req);
   const id = path[1];
 
   if (!id && method === 'GET') {
@@ -48,29 +36,19 @@ export async function handleUsers(env: AuthEnv, req: any, res: any, actor: Actor
     const email = String(body.email || '').trim().toLowerCase();
     if (!email || !username || !full_name) throw new HttpError(400, 'email, username and full_name are required');
     checkRole(actor, role);
+    await checkPlanLimit(env, actor.schema, 'users');
     const bad = pinError(pin, role);
     if (bad) throw new HttpError(400, bad);
     if (await pinInUse(env, actor.schema, String(pin))) throw new HttpError(400, 'This PIN is already in use by another user in this tenant');
 
-    const { data: list } = await auth.admin.listUsers({ page: 1, perPage: 1000 });
-    const existing = (list?.users || []).find((u: any) => u.email?.toLowerCase() === email);
-    const invite = { data: { tenant_schemas: [actor.schema], tenant_schema: actor.schema, full_name }, redirectTo };
+    const existing = await findLogin(env, email);
     let uid: string; let invited = false;
     if (existing) {
       uid = existing.id;
       const { data: row } = await db.from('users').select('user_id').eq('user_id', uid).maybeSingle();
       if (row) throw new HttpError(409, 'User is already a member of this tenant');
-      const meta: any = existing.user_metadata || {};
-      const schemas = [...new Set([...(Array.isArray(meta.tenant_schemas) ? meta.tenant_schemas : meta.tenant_schema ? [meta.tenant_schema] : []), actor.schema])];
-      const { error } = await auth.admin.updateUserById(uid, { user_metadata: { ...meta, tenant_schemas: schemas, tenant_schema: meta.tenant_schema || actor.schema } });
-      if (error) throw new HttpError(400, error.message);
-      if (!(existing as any).confirmed_at) {
-        const { error: e } = await auth.admin.inviteUserByEmail(email, invite);
-        if (e) throw new HttpError(400, e.message);
-        invited = true;
-      }
     } else {
-      const { data, error } = await auth.admin.inviteUserByEmail(email, invite);
+      const { data, error } = await auth.admin.inviteUserByEmail(email, { data: { full_name }, redirectTo });
       if (error || !data?.user) throw new HttpError(400, error?.message || 'Failed to create auth user.');
       uid = data.user.id; invited = true;
     }
@@ -82,6 +60,8 @@ export async function handleUsers(env: AuthEnv, req: any, res: any, actor: Actor
       if (!existing) await auth.admin.deleteUser(uid);
       throw new HttpError(400, error.message);
     }
+    // A login that was invited before but never used gets its invite again
+    if (existing) { const { data } = await auth.admin.getUserById(uid); if (!(data?.user as any)?.confirmed_at) { await sendAccessEmail(env, req, uid); invited = true; } }
     return res.json({ success: true, user_id: uid, linked: !!existing, invited });
   }
 
@@ -89,7 +69,8 @@ export async function handleUsers(env: AuthEnv, req: any, res: any, actor: Actor
   const user = await target(env, actor, id);
 
   if (path[2] === 'reset-password' && method === 'PUT') {
-    if (String(body.newPassword || '').length < 8) throw new HttpError(400, 'newPassword is required (min 8 characters)');
+    const badPassword = passwordProblem(body.newPassword);
+    if (badPassword) throw new HttpError(400, badPassword);
     if (await isShared(env, id, actor.schema)) throw new HttpError(403, SHARED);
     const { error } = await auth.admin.updateUserById(id, { password: String(body.newPassword) });
     if (error) throw new HttpError(400, error.message);
@@ -98,17 +79,8 @@ export async function handleUsers(env: AuthEnv, req: any, res: any, actor: Actor
   }
 
   if (path[2] === 'resend-invite' && method === 'PUT') {
-    const { data } = await auth.admin.getUserById(id);
-    const u: any = data?.user;
-    if (!u?.email) throw new HttpError(404, 'User not found');
-    if (!u.confirmed_at) {
-      const { error } = await auth.admin.inviteUserByEmail(u.email, { data: { ...(u.user_metadata || {}) }, redirectTo });
-      if (error) throw new HttpError(400, error.message);
-      return res.json({ success: true, method: 'invite' });
-    }
-    const { error } = await createClient(env.supabaseUrl, env.anonKey).auth.resetPasswordForEmail(u.email, { redirectTo });
-    if (error) throw new HttpError(400, error.message);
-    return res.json({ success: true, method: 'recovery' });
+    if (!user.is_active) throw new HttpError(400, 'This person is not active. Make them active first.');
+    return res.json({ success: true, method: await sendAccessEmail(env, req, id) });
   }
 
   if (path[2]) throw new HttpError(404, 'Route not found');
@@ -117,6 +89,7 @@ export async function handleUsers(env: AuthEnv, req: any, res: any, actor: Actor
     const { username, full_name, role, is_active, pin, password } = body;
     if (role !== undefined) checkRole(actor, role);
     if (id === actor.uid && ((role !== undefined && role !== user.role) || is_active === false)) throw new HttpError(400, 'You cannot change your own role or deactivate yourself');
+    if (is_active === true && !user.is_active) await checkPlanLimit(env, actor.schema, 'users');
     const update: Record<string, unknown> = { username, full_name, role, is_active };
     if (pin) {
       const bad = pinError(pin, role || user.role);
@@ -128,7 +101,8 @@ export async function handleUsers(env: AuthEnv, req: any, res: any, actor: Actor
     const login: Record<string, string> = {};
     if (email && email !== String(user.email || '').toLowerCase()) login.email = email;
     if (password) {
-      if (String(password).length < 8) throw new HttpError(400, 'Password must be at least 8 characters');
+      const badPassword = passwordProblem(password);
+      if (badPassword) throw new HttpError(400, badPassword);
       login.password = String(password);
     }
     if (Object.keys(login).length) {

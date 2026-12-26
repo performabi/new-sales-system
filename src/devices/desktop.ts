@@ -14,6 +14,8 @@ export interface TillStatus {
   store_name: string | null;
   server: string;
   version: string;
+  /** Newer version ready to install, if any */
+  update?: string | null;
 }
 
 export interface LocalDevices {
@@ -27,6 +29,7 @@ export interface PosDesktop {
   syncNow(): Promise<TillStatus>;
   problems(): Promise<Array<{ id: string; at: string; total: number; error: string }>>;
   pair(server: string, code: string): Promise<{ ok: boolean; error?: string }>;
+  update?(): Promise<{ ok: boolean; error?: string }>;
   devices: {
     state(): Promise<DeviceState>;
     onState(cb: (s: DeviceState) => void): () => void;

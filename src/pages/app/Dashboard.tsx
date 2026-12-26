@@ -3,23 +3,27 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAuthStore } from '../../store/authStore';
 import { useAppStore } from '../../store/appStore';
 import { apiFetch } from '../../lib/api';
+import { localToday } from '../../lib/math';
 import { formatCurrency } from '../../lib/formatCurrency';
+import type { SalesTotals } from '../../types';
 import StatsCard from '../../components/UI/StatsCard';
 
 type RangePreset = 'today' | '7d' | '15d' | '30d' | 'custom';
 
 function dateString(d: Date): string {
-  return d.toISOString().slice(0, 10);
+  return localToday(d);
 }
 
 export default function Dashboard() {
   const profile = useAuthStore((s) => s.profile);
+  const superUser = useAuthStore((s) => s.superUser);
   const { stores, users, inventory, logEntries, fetchStores, fetchUsers, fetchInventory, fetchLogbook } = useAppStore();
 
   const [preset, setPreset] = useState<RangePreset>('7d');
-  const [customStart, setCustomStart] = useState(dateString(new Date(Date.now() - 6 * 86400000)));
-  const [customEnd, setCustomEnd] = useState(dateString(new Date()));
-  const [sales, setSales] = useState<any[]>([]);
+  const [customStart, setCustomStart] = useState(() => dateString(new Date(Date.now() - 6 * 86400000)));
+  const [customEnd, setCustomEnd] = useState(() => dateString(new Date()));
+  const [now] = useState(() => Date.now()); // fixed while the page is open
+  const [totals, setTotals] = useState<SalesTotals | null>(null);
   const [salesLoading, setSalesLoading] = useState(false);
 
   useEffect(() => {
@@ -30,23 +34,23 @@ export default function Dashboard() {
   }, [fetchStores, fetchUsers, fetchInventory, fetchLogbook]);
 
   const range = useMemo(() => {
-    const end = new Date();
+    const end = new Date(now);
     if (preset === 'today') return { start: dateString(end), end: dateString(end) };
-    if (preset === '15d') return { start: dateString(new Date(Date.now() - 14 * 86400000)), end: dateString(end) };
-    if (preset === '30d') return { start: dateString(new Date(Date.now() - 29 * 86400000)), end: dateString(end) };
+    if (preset === '15d') return { start: dateString(new Date(now - 14 * 86400000)), end: dateString(end) };
+    if (preset === '30d') return { start: dateString(new Date(now - 29 * 86400000)), end: dateString(end) };
     if (preset === 'custom') return { start: customStart || dateString(end), end: customEnd || dateString(end) };
-    return { start: dateString(new Date(Date.now() - 6 * 86400000)), end: dateString(end) };
-  }, [preset, customStart, customEnd]);
+    return { start: dateString(new Date(now - 6 * 86400000)), end: dateString(end) };
+  }, [preset, customStart, customEnd, now]);
 
   useEffect(() => {
     let cancelled = false;
     setSalesLoading(true);
     (async () => {
       try {
-        const res = await apiFetch(`/api/sales?start_date=${encodeURIComponent(range.start)}&end_date=${encodeURIComponent(range.end)}`);
+        const res = await apiFetch(`/api/sales/totals?start_date=${encodeURIComponent(range.start)}&end_date=${encodeURIComponent(range.end)}`);
         if (res.ok && !cancelled) {
           const data = await res.json();
-          setSales(data ?? []);
+          setTotals(data);
         }
       } catch (err) {
         console.error('Dashboard sales fetch error:', err);
@@ -57,34 +61,8 @@ export default function Dashboard() {
     return () => { cancelled = true; };
   }, [range.start, range.end]);
 
-  const salesSummary = useMemo(() => {
-    let count = 0;
-    let total = 0;
-    for (const tx of sales) {
-      if (tx.status === 'void') continue;
-      count += 1;
-      total += Number(tx.total_amount) || 0;
-    }
-    return { count, total };
-  }, [sales]);
-
-  const paymentSplit = useMemo(() => {
-    const map = new Map<string, { count: number; revenue: number }>();
-    let totalTx = 0;
-    let totalRev = 0;
-    for (const tx of sales) {
-      if (tx.status === 'void') continue;
-      const raw = String(tx.payment_method || 'cash');
-      const method = raw === 'bank_transfer' ? 'transfer' : raw;
-      const ent = map.get(method) || { count: 0, revenue: 0 };
-      ent.count++;
-      ent.revenue += Number(tx.total_amount) || 0;
-      map.set(method, ent);
-      totalTx++;
-      totalRev += Number(tx.total_amount) || 0;
-    }
-    return { map, totalTx, totalRev };
-  }, [sales]);
+  const salesSummary = { count: totals?.count ?? 0, total: totals?.total ?? 0 };
+  const paymentSplit = { map: new Map((totals?.methods ?? []).map((m) => [m.method, m])), totalTx: totals?.count ?? 0, totalRev: totals?.total ?? 0 };
 
   const rangeLabel =
     preset === 'today' ? 'Today'
@@ -98,7 +76,7 @@ export default function Dashboard() {
       <div className="page-header">
         <div>
           <h1>Dashboard Overview</h1>
-          <p>Welcome back, {profile?.full_name}</p>
+          <p>Welcome back, {profile?.full_name ?? superUser?.full_name}</p>
         </div>
       </div>
 
@@ -153,9 +131,9 @@ export default function Dashboard() {
           variant="info"
         />
         <StatsCard
-          title="System Status"
-          value="Online"
-          icon="✅"
+          title={`Average Sale (${rangeLabel})`}
+          value={salesLoading ? '…' : formatCurrency(totals?.count ? (totals.total + totals.refunds) / totals.count : 0)}
+          icon="🛒"
           variant="success"
         />
         <StatsCard

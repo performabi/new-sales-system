@@ -1,27 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Plu } from '../../types';
 
 interface ScanInputProps {
-  onPluFound: (plu: Plu) => void;
-  onBarcodeLookup: (barcode: string) => Promise<Plu | null>;
+  /** Handles one scanned or typed code. Resolves to a problem to show, or null. */
+  onScan: (code: string) => Promise<string | null>;
   /** True while a dialog is open, so a stray scan never lands in the basket. */
   paused?: boolean;
 }
 
-export default function ScanInput({ onPluFound, onBarcodeLookup, paused }: ScanInputProps) {
+export default function ScanInput({ onScan, paused }: ScanInputProps) {
   const [typed, setTyped] = useState('');
   const [searching, setSearching] = useState(false);
-  const [missing, setMissing] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
-  const latest = useRef({ onPluFound, onBarcodeLookup });
-  useEffect(() => { latest.current = { onPluFound, onBarcodeLookup }; });
+  const latest = useRef(onScan);
+  useEffect(() => { latest.current = onScan; });
 
   const lookup = useCallback(async (code: string) => {
-    setSearching(true); setMissing(null);
-    try {
-      const plu = await latest.current.onBarcodeLookup(code);
-      if (plu) latest.current.onPluFound(plu); else setMissing(code);
-    } finally { setSearching(false); }
+    setSearching(true); setProblem(null);
+    try { setProblem(await latest.current(code)); } finally { setSearching(false); }
   }, []);
 
   // A scanner types very fast and ends with Enter. People do not.
@@ -54,7 +50,7 @@ export default function ScanInput({ onPluFound, onBarcodeLookup, paused }: ScanI
     <form onSubmit={submit} style={{ display: 'flex', gap: '8px', padding: '8px', flexShrink: 0, alignItems: 'center' }}>
       <input ref={field} type="text" placeholder="Scan or type a barcode…" aria-label="Barcode" value={typed} onChange={(e) => setTyped(e.target.value)}
         style={{ flex: 1, padding: '8px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: '#fff' }} />
-      {missing && <span role="alert" style={{ color: 'var(--error)', fontSize: '0.85rem' }}>No product for {missing}</span>}
+      {problem && <span role="alert" style={{ color: 'var(--error)', fontSize: '0.85rem' }}>{problem}</span>}
       <button className="btn btn-primary" type="submit" disabled={searching || !typed.trim()}>{searching ? '…' : 'Search'}</button>
     </form>
   );

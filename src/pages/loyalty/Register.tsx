@@ -6,12 +6,6 @@ interface PosStore {
   name: string;
 }
 
-interface PublicTenant {
-  tenant_id: string;
-  name: string;
-  slug: string;
-}
-
 const COUNTRY_CODES = [
   { code: '+44', label: '🇬🇧 UK' },
   { code: '+1', label: '🇺🇸 US' },
@@ -52,7 +46,6 @@ export default function LoyaltyRegister({ tenantSlug }: { tenantSlug?: string })
   const [success, setSuccess] = useState<{ card_number: string; customer_name: string } | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [tenantName, setTenantName] = useState('');
-  const [tenants, setTenants] = useState<PublicTenant[]>([]);
   const [resolvedSlug, setResolvedSlug] = useState<string | null>(null);
   const [agreeToTerms, setAgreeToTerms] = useState(false);
 
@@ -65,17 +58,6 @@ export default function LoyaltyRegister({ tenantSlug }: { tenantSlug?: string })
         .catch(() => {});
       return;
     }
-    fetch('/api/public/tenants')
-      .then((r) => (r.ok ? r.json() : Promise.resolve([])))
-      .then((data: PublicTenant[]) => {
-        if (data.length === 1) {
-          setTenantName(data[0].name);
-          setResolvedSlug(data[0].slug);
-        } else {
-          setTenants(data || []);
-        }
-      })
-      .catch(() => {});
   }, [tenantSlug]);
 
   useEffect(() => {
@@ -161,57 +143,17 @@ export default function LoyaltyRegister({ tenantSlug }: { tenantSlug?: string })
               📥 Download QR Code
             </a>
           )}
-          <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-            <a
-              href="https://support.apple.com/en-gb/HT204003"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-ghost"
-              style={{ flex: 1, fontSize: '0.8rem', opacity: 0.7 }}
-            >
-              🍎 Add to Apple Wallet
-            </a>
-            <a
-              href="https://pay.google.com/intl/en_uk/about/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-ghost"
-              style={{ flex: 1, fontSize: '0.8rem', opacity: 0.7 }}
-            >
-              💳 Save to Google Wallet
-            </a>
-          </div>
-          <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '8px' }}>
-            Apple Wallet and Google Wallet integration requires platform setup — coming in a future update.
-          </p>
         </div>
       </div>
     );
   }
 
-  if (!resolvedSlug && tenants.length > 1) {
+  if (!resolvedSlug) {
     return (
       <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px', background: '#0a1929' }}>
-        <div className="card" style={{ maxWidth: '420px', width: '100%', padding: '32px' }}>
-          <div style={{ textAlign: 'center', marginBottom: '28px' }}>
-            <div style={{ fontSize: '2.5rem', marginBottom: '8px' }}>🏪</div>
-            <h2>Choose a Store</h2>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '6px' }}>
-              Select the store you'd like to join:
-            </p>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {tenants.map((t) => (
-              <button
-                key={t.tenant_id}
-                className="btn btn-primary"
-                style={{ width: '100%', padding: '14px', fontSize: '1rem' }}
-                onClick={() => { setTenantName(t.name); setResolvedSlug(t.slug); }}
-              >
-                {t.name}
-              </button>
-            ))}
-          </div>
+        <div className="card" style={{ maxWidth: '420px', width: '100%', padding: '32px', textAlign: 'center' }}>
+          <h2>Join a Loyalty Scheme</h2>
+          <p style={{ color: 'var(--text-muted)', marginTop: '12px' }}>Each shop has its own sign-up page. Scan the QR code at the counter, or ask the shop for its link.</p>
         </div>
       </div>
     );
@@ -292,11 +234,11 @@ export default function LoyaltyRegister({ tenantSlug }: { tenantSlug?: string })
             />
             <span>
               I agree to the{' '}
-              <a href="/terms" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>
+              <a href={`/terms?shop=${encodeURIComponent(resolvedSlug || '')}`} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>
                 Terms & Conditions
               </a>{' '}
               and consent to my personal data being collected and processed in line with UK GDPR, as described in the{' '}
-              <a href="/terms" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>
+              <a href={`/terms?shop=${encodeURIComponent(resolvedSlug || '')}`} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>
                 Privacy Policy
               </a>. *
             </span>

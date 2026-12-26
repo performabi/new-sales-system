@@ -157,23 +157,11 @@ export async function resolveIdentity(req: any, env: AuthEnv): Promise<Identity 
   return null;
 }
 
-export function tenantSchemasOf(user: any): string[] {
-  const meta = user?.user_metadata || {};
-  if (Array.isArray(meta.tenant_schemas) && meta.tenant_schemas.length > 0) {
-    return meta.tenant_schemas as string[];
-  }
-  if (meta.tenant_schema) return [meta.tenant_schema as string];
-  return [];
-}
-
-// NOTE: user_metadata can be edited by the user. tenantSchemasOf() is only a hint
-// for choosing a default company; access is always decided in access.ts against
-// the company's own users table.
+/** Company to use when a request names none. A person signed in to head office must always name one. */
 export function defaultSchemaFor(identity: Identity): string | undefined {
   if (identity.kind === 'device') return identity.device.schema_name;
   if (identity.kind === 'pos') return identity.payload.schema;
-  const schemas = tenantSchemasOf(identity.user);
-  return schemas.length === 1 ? schemas[0] : undefined;
+  return undefined;
 }
 
 export type PlatformRole = 'super_admin' | 'support';
@@ -189,9 +177,7 @@ export async function platformRole(env: AuthEnv, userId: string): Promise<Platfo
 export function isPublicPath(method: string, path: string): boolean {
   if (path === 'pos/login') return true;
   if (path === 'pos/pin-login') return true;
-  if (path === 'pos/admin-login') return true;
   if (path === 'app/tenant-info') return true;
-  if (path === 'public/tenants') return true;
   if (path === 'loyalty-cards/create') return true;
   if (path === 'tills/activate' && method === 'POST') return true; // one-time pairing code
   // Store listing for the public loyalty-registration flow (slug-based only)
@@ -220,6 +206,8 @@ export async function recordPosAttempt(env: AuthEnv, identifier: string, success
   try {
     const client = getAdminClient(env, 'public');
     await client.from('pos_login_attempts').insert({ identifier, success, ip: ip || null });
+    // Only the last 15 minutes matter, so old rows (with their IP addresses) are not kept
+    if (Math.random() < 0.02) await client.from('pos_login_attempts').delete().lt('attempted_at', new Date(Date.now() - 86_400_000).toISOString());
   } catch {
     // never fail the login flow because of attempt logging
   }

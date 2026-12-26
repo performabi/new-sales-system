@@ -11,10 +11,6 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({ total: 0, active: 0, trial: 0 });
 
-  useEffect(() => {
-    fetchTenants();
-  }, []);
-
   async function fetchTenants() {
     try {
       const res = await apiFetch('/api/admin/tenants');
@@ -33,6 +29,10 @@ export default function AdminDashboard() {
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    fetchTenants();
+  }, []);
 
   const quickActions = [
     { label: 'Provision Tenant', icon: '🏢', path: '/admin/tenants/provision', color: '#088f8f' },

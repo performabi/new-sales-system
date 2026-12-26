@@ -1,4 +1,14 @@
+import { useEffect, useState } from 'react';
+
+interface Shop { name: string; legal_name: string | null; contact_email: string | null }
+
+/** Loyalty terms for one company. The shop runs the scheme; Performa BI only provides the system. */
 export default function Terms() {
+  const [slug] = useState(() => new URLSearchParams(window.location.search).get('shop') || '');
+  const [shop, setShop] = useState<Shop | null>(null);
+  useEffect(() => { if (slug) void fetch(`/api/app/tenant-info?slug=${encodeURIComponent(slug)}`).then(async (r) => { if (r.ok) setShop(await r.json()); }).catch(() => {}); }, [slug]);
+  const who = shop ? (shop.legal_name && shop.legal_name !== shop.name ? `${shop.legal_name}, trading as ${shop.name}` : shop.name) : 'the shop whose loyalty card you hold';
+  const email = shop?.contact_email || 'info@performabi.com';
   return (
     <div className="page-content">
       <div className="page-header">
@@ -8,8 +18,9 @@ export default function Terms() {
       <div className="card" style={{ marginBottom: '16px' }}>
         <h3>1. Introduction</h3>
         <p style={{ color: 'var(--text-muted)', marginTop: '8px' }}>
-          These Terms & Conditions apply to the loyalty scheme operated by [Company Name], trading as Performabi
-          ("we", "us", "our"). By registering for a loyalty card you agree to these terms and consent to your
+          These Terms & Conditions apply to the loyalty scheme run by {who}
+          ("we", "us", "our"). We decide how your details are used. Performa BI provides the till system and stores the
+          details for us. By registering for a loyalty card you agree to these terms and consent to your
           personal data being processed in accordance with the UK General Data Protection Regulation (UK GDPR)
           and the Data Protection Act 2018.
         </p>
@@ -73,11 +84,11 @@ export default function Terms() {
           Contact us about your data or the loyalty scheme
         </p>
         <a
-          href="mailto:info@performabi.com"
+          href={`mailto:${email}`}
           className="btn btn-primary"
           style={{ display: 'inline-block', padding: '12px 32px', textDecoration: 'none' }}
         >
-          Email Support
+          Email {email}
         </a>
       </div>
     </div>

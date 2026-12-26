@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { desktop, type TillStatus } from '../../devices/desktop';
+import { useAppStore } from '../../store/appStore';
 import Modal from '../UI/Modal';
 
 const time = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never');
@@ -13,7 +14,17 @@ export default function TillStatusBar() {
     void desktop.status().then(setS);
     return desktop.onStatus(setS);
   }, []);
+  const busy = useAppStore((x) => x.basketTabs.some((t) => t.items.length > 0));
+  const addToast = useAppStore((x) => x.addToast);
+  const [updating, setUpdating] = useState(false);
   if (!desktop || !s) return null;
+
+  const update = async () => {
+    if (!window.confirm(`Install version ${s.update} now? The till closes and opens again by itself in a minute or two. Saved sales are kept.`)) return;
+    setUpdating(true);
+    const r = await desktop!.update!();
+    if (!r.ok) { setUpdating(false); addToast('error', r.error || 'The update did not install'); }
+  };
 
   const colour = s.revoked || s.problems ? 'var(--error)' : s.online ? '#67ffa6' : '#ffc857';
   const waiting = `${s.pending} ${s.pending === 1 ? 'record' : 'records'}`;
@@ -27,6 +38,11 @@ export default function TillStatusBar() {
       {s.problems > 0 && (
         <button className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.75rem', color: 'var(--error)' }} onClick={async () => setProblems(await desktop!.problems())}>
           {s.problems} need attention
+        </button>
+      )}
+      {s.update && desktop.update && (
+        <button className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '0.75rem', color: '#ffc857' }} disabled={updating || busy} title={busy ? 'Finish the open basket first' : undefined} onClick={update}>
+          {updating ? 'Downloading update…' : `Update to ${s.update}`}
         </button>
       )}
       <span style={{ marginLeft: 'auto', opacity: 0.7 }}>Last sent {time(s.last_sync)} · Prices from {time(s.data_from)}</span>

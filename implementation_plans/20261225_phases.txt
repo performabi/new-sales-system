@@ -1,0 +1,48 @@
+2026-12-25: Five phases to a sellable product
+
+PHASE 1, ready to present
+[x] Main user password reset: that company only, 8 characters, never a shared login
+[x] Loyalty sign-up no longer lists every company
+[x] Loyalty terms name the shop's own company, with its contact email
+[x] Demo data button for companies marked as a demo
+[!] Real Windows PC, scale, printer and drawer (needs the shop)
+[!] Have the loyalty terms checked by someone qualified
+
+PHASE 2, super admin control
+[x] Support access: reason, 60 minutes, logged on both sides, view only for support staff
+[x] Health page, per company and across all companies
+[x] Edit and deactivate team members, edit plans, activity history
+
+PHASE 3, daily butcher needs
+[x] Refunds, whole or part
+[x] End-of-day cash-up with float, pay-outs and differences
+[x] Scale label barcodes
+[x] Batches, use-by dates, recall trace, allergens
+
+PHASE 4, adding companies quickly
+[x] One-step company set-up, including people who already have a login
+[x] Product import from a spreadsheet
+[x] Plan limits and trial notice (a trial ending never stops a till)
+[x] Own prices for up to 30 stores
+[ ] Subscription billing (needs a Stripe or GoCardless account)
+
+PHASE 5, rolling out tills
+[x] Till updates with checksum
+[x] Error log and optional alerts
+[x] Company backup and restore
+[ ] Code-signing certificate (to buy)
+[ ] Card machine link (needs merchant API access)
+
+FINAL AUDIT, 26 December 2026
+[x] Forgotten password works only for registered, active users, and tells strangers nothing
+[x] A reset link can no longer open the system without choosing a new password
+[x] Who belongs to which company is read from staff lists only, never from the login itself
+[x] Browsers can no longer read or write company tables at all; everything goes through the API
+[x] Goods in is saved in one step, so a dropped connection cannot half-receive a delivery
+[x] Dashboard, sales review and reports add up in the database (tested with 150,000 sales)
+[x] Cost of goods report rebuilt: from over 4 minutes to under half a second on that data
+[x] Browser security headers, no outside fonts, no known problems in installed packages
+[x] Set-up checks on the Health page
+[!] Own email service in Supabase, sign-ups turned off, Site URL and APP_URL (see README, Go live)
+[ ] Two-step login for super admins
+[ ] The till's full test on a real Windows PC with real devices

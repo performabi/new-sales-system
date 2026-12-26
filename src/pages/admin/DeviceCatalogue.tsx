@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../../lib/api';
 import { useAuthStore } from '../../store/authStore';
+import TillRelease from './TillRelease';
 import Modal from '../../components/UI/Modal';
 import { ScaleParser } from '../../devices/scaleProtocol';
 import type { DeviceKind, DeviceProfile, ScaleProfile } from '../../devices/interfaces';
@@ -63,6 +64,7 @@ export default function DeviceCatalogue() {
               <td>{canEdit && <button className="btn btn-sm btn-ghost" onClick={() => open(p)}>Edit</button>}</td></tr>
           ))}</tbody></table>
       </div>
+      <TillRelease />
       {edit && (
         <Modal isOpen onClose={() => setEdit(null)} title={edit.isNew ? 'Add Device' : 'Edit Device'}>
           <form onSubmit={save} style={{ display: 'grid', gap: '14px' }}>

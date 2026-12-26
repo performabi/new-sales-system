@@ -58,7 +58,7 @@ export interface ReceiptStore { name?: string; address?: string; postcode?: stri
 export interface ReceiptItem { plu_name?: string; quantity?: number; unit_price?: number; total_price?: number; vat_class?: string; vat_amount?: number }
 export interface ReceiptTx {
   transaction_id?: string; client_sale_id?: string; created_at?: string; payment_method?: string; payment_note?: string | null;
-  total_amount?: number; discount_amount?: number; vat_total?: number | null; cash_given?: number | null; change_due?: number | null; status?: string;
+  total_amount?: number; discount_amount?: number; vat_total?: number | null; cash_given?: number | null; change_due?: number | null; status?: string; refund_of?: string | null;
   sale_items?: ReceiptItem[];
 }
 
@@ -68,27 +68,52 @@ const METHOD: Record<string, string> = { cash: 'Cash', card: 'Card', contactless
 export const receiptNumber = (tx: ReceiptTx) => String(tx.client_sale_id || tx.transaction_id || '').slice(0, 8).toUpperCase();
 
 export function buildReceiptLines(tx: ReceiptTx, store: ReceiptStore, symbol = '£'): ReceiptLine[] {
-  const money = (n: unknown) => `${symbol}${Number(n ?? 0).toFixed(2)}`;
+  const back = !!tx.refund_of; // refunds are stored as negative amounts and printed as positive ones
+  const money = (n: unknown) => `${symbol}${(back ? Math.abs(Number(n ?? 0)) : Number(n ?? 0)).toFixed(2)}`;
   const at = tx.created_at ? new Date(tx.created_at) : new Date();
   const lines: ReceiptLine[] = [{ type: 'title', text: store.name || 'Store' }];
   if (store.address) lines.push({ type: 'center', text: [store.address, store.postcode].filter(Boolean).join(', ') });
   if (store.vat_number) lines.push({ type: 'center', text: `VAT No. ${store.vat_number}` });
   lines.push({ type: 'center', text: `${at.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} ${at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` });
   lines.push({ type: 'center', text: `Receipt ${receiptNumber(tx)}` });
+  if (back) lines.push({ type: 'title', text: 'REFUND' });
   if (tx.status === 'void') lines.push({ type: 'title', text: 'VOID' });
   lines.push({ type: 'rule' });
   for (const i of tx.sale_items || []) {
-    const qty = Number(i.quantity ?? 0);
+    const qty = back ? Math.abs(Number(i.quantity ?? 0)) : Number(i.quantity ?? 0);
     lines.push({ type: 'text', text: i.plu_name || 'Item', value: money(i.total_price ?? qty * Number(i.unit_price ?? 0)) });
     if (!Number.isInteger(qty)) lines.push({ type: 'text', text: `  ${qty.toFixed(3)} kg @ ${money(i.unit_price)}/kg` });
     else if (qty !== 1) lines.push({ type: 'text', text: `  ${qty} @ ${money(i.unit_price)}` });
   }
   lines.push({ type: 'rule' });
   if (Number(tx.discount_amount) > 0) lines.push({ type: 'text', text: 'Cashback used', value: `-${money(tx.discount_amount)}` });
-  lines.push({ type: 'bold', text: 'TOTAL', value: money(tx.total_amount) });
+  lines.push({ type: 'bold', text: back ? 'REFUNDED' : 'TOTAL', value: money(tx.total_amount) });
   lines.push({ type: 'text', text: METHOD[tx.payment_method || ''] || 'Paid', value: money(tx.cash_given ?? tx.total_amount) });
   if (tx.cash_given != null) lines.push({ type: 'text', text: 'Change', value: money(tx.change_due) });
-  if (Number(tx.vat_total) > 0) lines.push({ type: 'text', text: 'Includes VAT at 20%', value: money(tx.vat_total) });
-  lines.push({ type: 'rule' }, { type: 'center', text: 'Thank you for your custom!' });
+  if (back && Number(tx.discount_amount) < 0) lines.push({ type: 'text', text: 'Cashback returned to card', value: money(tx.discount_amount) });
+  if (Number(tx.vat_total) !== 0 && tx.vat_total != null) lines.push({ type: 'text', text: 'Includes VAT at 20%', value: money(tx.vat_total) });
+  if (back && tx.payment_note) lines.push({ type: 'text', text: `Reason: ${tx.payment_note}` });
+  lines.push({ type: 'rule' }, { type: 'center', text: back ? 'Please keep this receipt' : 'Thank you for your custom!' });
   return lines;
+}
+
+/** The end-of-day slip: the same figures as the screen. */
+export function buildCashUpLines(c: any, store: ReceiptStore, symbol = '£'): ReceiptLine[] {
+  const f = c.figures || {};
+  const money = (n: unknown) => { const v = Number(n ?? 0); return `${v < 0 ? '-' : ''}${symbol}${Math.abs(v).toFixed(2)}`; };
+  const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const row = (text: string, value: string): ReceiptLine => ({ type: 'text', text, value });
+  return [
+    { type: 'title', text: 'CASH-UP' }, { type: 'center', text: [store.name, c.till_name].filter(Boolean).join(', ') },
+    { type: 'center', text: `${when(c.opened_at)} to ${when(c.closed_at)}` }, { type: 'center', text: `Counted by ${c.closed_by_name || 'staff'}` }, { type: 'rule' },
+    row('Sales', String(f.sales_count ?? 0)), row('Refunds', `${f.refund_count ?? 0} (${money(f.refunds)})`), row('Voids', String(f.void_count ?? 0)),
+    { type: 'bold', text: 'NET SALES', value: money(f.net_sales) }, row('Cash', money(f.cash)), row('Card', money(f.card)), row('Bank transfer', money(f.transfer)), row('VAT included', money(f.vat)), row('Cashback used', money(f.cashback_used)),
+    { type: 'rule' }, row('Float at start', money(c.float_start)), row('Cash sales less refunds', money(f.cash)),
+    ...(Number(f.late_voids) ? [row('Voids of earlier sales', money(-Number(f.late_voids)))] : []),
+    ...(f.movements || []).map((m: any) => row(String(m.reason), money(m.amount))),
+    { type: 'bold', text: 'EXPECTED', value: money(c.expected_cash) }, { type: 'bold', text: 'COUNTED', value: money(c.counted_cash) },
+    { type: 'bold', text: Number(c.difference) === 0 ? 'EXACT' : Number(c.difference) > 0 ? 'OVER' : 'SHORT', value: money(c.difference) },
+    { type: 'rule' }, row('Left in drawer', money(c.float_left)), row('To bank', money(Number(c.counted_cash) - Number(c.float_left))),
+    ...(c.note ? [{ type: 'text', text: `Note: ${c.note}` } as ReceiptLine] : []),
+  ];
 }

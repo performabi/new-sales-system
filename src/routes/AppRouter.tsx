@@ -1,57 +1,73 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useParams, useLocation } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 
 import AppLayout from '../components/Layout/AppLayout';
-import AdminLayout from '../pages/admin/AdminLayout';
 import TerminalLayout from '../components/Layout/TerminalLayout';
 import ForceChangePassword from '../components/Auth/ForceChangePassword';
 
 import Landing from '../pages/Landing';
 import ResetPassword from '../pages/ResetPassword';
-import TenantSelect from '../pages/TenantSelect';
 
-import AdminDashboard from '../pages/admin/Dashboard';
-import AdminTenants from '../pages/admin/Tenants';
-import AdminTenantProvision from '../pages/admin/TenantProvision';
-import AdminSuperUsers from '../pages/admin/SuperUsers';
-import AdminPlans from '../pages/admin/Plans';
-import AdminSettings from '../pages/admin/Settings';
-import AdminTenantDetail from '../pages/admin/TenantDetail';
 
-import Dashboard from '../pages/app/Dashboard';
-import Stores from '../pages/app/Stores';
-import Users from '../pages/app/Users';
-import Inventory from '../pages/app/Inventory';
-import Plu from '../pages/app/Plu';
-import PluCategories from '../pages/app/PluCategories';
-import ItemSizing from '../pages/app/ItemSizing';
-import Logbook from '../pages/app/Logbook';
-import Suppliers from '../pages/app/Suppliers';
-import PurchaseOrders from '../pages/app/PurchaseOrders';
-import PurchaseOrderCreate from '../pages/app/PurchaseOrderCreate';
-import StoreChecklists from '../pages/app/StoreChecklists';
-import CurrencyConfig from '../pages/app/CurrencyConfig';
-import CashbackConfig from '../pages/app/CashbackConfig';
-import DeviceSettings from '../pages/app/DeviceSettings';
-import LoyaltyCards from '../pages/app/LoyaltyCards';
-import LoyaltyNotifications from '../pages/app/LoyaltyNotifications';
-import Sales from '../pages/app/Sales';
-import Reporting from '../pages/app/Reporting';
 
-import PosDashboard from '../pages/pos/Dashboard';
-import PosEntry from '../pages/pos/PosEntry';
-import PosClock from '../pages/pos/Clock';
-import PosChecklists from '../pages/pos/Checklists';
-import PosGoodsIn from '../pages/pos/GoodsIn';
-import PosTill from '../pages/pos/Till';
-import PosTransactions from '../pages/pos/Transactions';
-import PosDevices from '../pages/pos/Devices';
-import AdminDeviceCatalogue from '../pages/admin/DeviceCatalogue';
 import { desktop } from '../devices/desktop';
-import LoyaltyRegister from '../pages/loyalty/Register';
-import Faq from '../pages/help/Faq';
-import Terms from '../pages/help/Terms';
+
+/** Each page is downloaded when it is first opened. If a new version went live in the
+ *  meantime, the old file is gone, so the site reloads once to pick up the new one. */
+function page(load: () => Promise<{ default: React.ComponentType<any> }>) {
+  return lazy(() => load().then((m) => { sessionStorage.removeItem('reloaded'); return m; }, (e) => {
+    if (!sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); window.location.reload(); return new Promise<never>(() => {}); }
+    throw e;
+  }));
+}
+
+const AdminLayout = page(() => import('../pages/admin/AdminLayout'));
+const TenantSelect = page(() => import('../pages/TenantSelect'));
+const AdminDashboard = page(() => import('../pages/admin/Dashboard'));
+const AdminTenants = page(() => import('../pages/admin/Tenants'));
+const AdminTenantProvision = page(() => import('../pages/admin/TenantProvision'));
+const AdminSuperUsers = page(() => import('../pages/admin/SuperUsers'));
+const AdminHealth = page(() => import('../pages/admin/Health'));
+const AdminActivity = page(() => import('../pages/admin/Activity'));
+const AdminPlans = page(() => import('../pages/admin/Plans'));
+const AdminSettings = page(() => import('../pages/admin/Settings'));
+const AdminTenantDetail = page(() => import('../pages/admin/TenantDetail'));
+const Dashboard = page(() => import('../pages/app/Dashboard'));
+const Stores = page(() => import('../pages/app/Stores'));
+const Users = page(() => import('../pages/app/Users'));
+const Inventory = page(() => import('../pages/app/Inventory'));
+const Plu = page(() => import('../pages/app/Plu'));
+const PluCategories = page(() => import('../pages/app/PluCategories'));
+const ItemSizing = page(() => import('../pages/app/ItemSizing'));
+const Logbook = page(() => import('../pages/app/Logbook'));
+const Suppliers = page(() => import('../pages/app/Suppliers'));
+const PurchaseOrders = page(() => import('../pages/app/PurchaseOrders'));
+const PurchaseOrderCreate = page(() => import('../pages/app/PurchaseOrderCreate'));
+const StoreChecklists = page(() => import('../pages/app/StoreChecklists'));
+const CurrencyConfig = page(() => import('../pages/app/CurrencyConfig'));
+const CashbackConfig = page(() => import('../pages/app/CashbackConfig'));
+const DeviceSettings = page(() => import('../pages/app/DeviceSettings'));
+const LoyaltyCards = page(() => import('../pages/app/LoyaltyCards'));
+const LoyaltyNotifications = page(() => import('../pages/app/LoyaltyNotifications'));
+const Sales = page(() => import('../pages/app/Sales'));
+const CashUps = page(() => import('../pages/app/CashUps'));
+const Batches = page(() => import('../pages/app/Batches'));
+const ScaleLabels = page(() => import('../pages/app/ScaleLabels'));
+const Reporting = page(() => import('../pages/app/Reporting'));
+const PosDashboard = page(() => import('../pages/pos/Dashboard'));
+const PosEntry = page(() => import('../pages/pos/PosEntry'));
+const PosCashUp = page(() => import('../pages/pos/CashUp'));
+const PosClock = page(() => import('../pages/pos/Clock'));
+const PosChecklists = page(() => import('../pages/pos/Checklists'));
+const PosGoodsIn = page(() => import('../pages/pos/GoodsIn'));
+const PosTill = page(() => import('../pages/pos/Till'));
+const PosTransactions = page(() => import('../pages/pos/Transactions'));
+const PosDevices = page(() => import('../pages/pos/Devices'));
+const AdminDeviceCatalogue = page(() => import('../pages/admin/DeviceCatalogue'));
+const LoyaltyRegister = page(() => import('../pages/loyalty/Register'));
+const Faq = page(() => import('../pages/help/Faq'));
+const Terms = page(() => import('../pages/help/Terms'));
 
 function LoadingSpinner() {
   return (
@@ -87,7 +103,7 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
       <div style={{ padding: '40px', textAlign: 'center' }}>
         <h2>Access Denied</h2>
         <p>Only system administrators can access this area.</p>
-        <button className="btn btn-primary" onClick={() => useAuthStore.getState().signOut()} style={{ marginTop: '20px' }}>
+        <button className="btn btn-primary" onClick={() => useAuthStore.getState().logout()} style={{ marginTop: '20px' }}>
           Logout
         </button>
       </div>
@@ -108,7 +124,7 @@ function AdminOnlyRoute({ children }: { children: React.ReactNode }) {
       <div style={{ padding: '40px', textAlign: 'center' }}>
         <h2>Access Denied</h2>
         <p>Only super admins can perform this action.</p>
-        <button className="btn btn-primary" onClick={() => useAuthStore.getState().signOut()} style={{ marginTop: '20px' }}>
+        <button className="btn btn-primary" onClick={() => useAuthStore.getState().logout()} style={{ marginTop: '20px' }}>
           Logout
         </button>
       </div>
@@ -118,70 +134,36 @@ function AdminOnlyRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-async function fetchTenantSlug(): Promise<string | null> {
-  const state = useAuthStore.getState();
-  const schema = state.activeTenantSchema || state.user?.user_metadata?.tenant_schema as string | undefined;
-  if (!schema) return null;
-  try {
-    const headers = new Headers();
-    if (state.session?.access_token) headers.set('Authorization', `Bearer ${state.session.access_token}`);
-    const res = await fetch(`/api/app/tenant-info?tenant_schema=${encodeURIComponent(schema)}`, { headers });
-    if (!res.ok) return null;
-    const tenant = await res.json();
-    return tenant.slug as string;
-  } catch {
-    return null;
-  }
+/** The web address name of the company that is open. */
+function useOpenSlug(): string | null {
+  const { companies, activeTenantSchema, support } = useAuthStore();
+  return support?.slug ?? companies.find((c) => c.schema_name === activeTenantSchema)?.slug ?? null;
 }
 
 function TenantPortal() {
   const { slug } = useParams();
   const location = useLocation();
-  const { profile } = useAuthStore();
-  const [tenantSlug, setTenantSlug] = useState<string | null>(null);
+  const open = useOpenSlug();
+  const { profile, superUser, support, companies, openCompany } = useAuthStore();
+  // A saved link to another of your companies opens that company
+  const wanted = companies.find((c) => c.slug === slug);
+  const change = !support && !superUser && wanted && slug !== open ? wanted.schema_name : null;
+  useEffect(() => { if (change) openCompany(change); }, [change, openCompany]);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetchTenantSlug().then((s) => {
-      if (!cancelled) setTenantSlug(s);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (profile?.role === 'user') return <Navigate to="/pos/dashboard" replace />;
-
-  if (tenantSlug && tenantSlug !== slug) {
-    const rest = location.pathname.replace(new RegExp(`^/app/${slug}`), '');
-    return <Navigate to={`/app/${tenantSlug}${rest || '/dashboard'}`} replace />;
-  }
-
-  return <AppLayout />;
+  // The platform team only gets in through support access
+  if (superUser && !support) return <Navigate to="/admin/dashboard" replace />;
+  if (change) return <LoadingSpinner />;
+  if (!open) return <Navigate to="/" replace />;
+  if (profile?.role === 'user') return <Navigate to="/pos/access" replace />;
+  if (open !== slug) return <Navigate to={`/app/${open}${location.pathname.replace(`/app/${slug}`, '') || '/dashboard'}`} replace />;
+  // A new key per company, so nothing loaded for one is ever shown for another
+  return <AppLayout key={open} />;
 }
 
 function LegacyAppRedirect() {
   const location = useLocation();
-  const [slug, setSlug] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchTenantSlug().then((s) => {
-      if (!cancelled) {
-        if (s) setSlug(s);
-        else setFailed(true);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (failed) return <Navigate to="/" replace />;
-  if (!slug) return <LoadingSpinner />;
-  const rest = location.pathname.slice(4) || '/dashboard';
-  return <Navigate to={`/app/${slug}${rest}`} replace />;
+  const open = useOpenSlug();
+  return <Navigate to={open ? `/app/${open}${location.pathname.slice(4) || '/dashboard'}` : '/'} replace />;
 }
 
 function AppCatchAll() {
@@ -203,6 +185,7 @@ export default function AppRouter() {
 
   return (
     <BrowserRouter>
+      <Suspense fallback={<LoadingSpinner />}>
       <Routes>
         <Route path="/" element={desktop ? <Navigate to="/pos/access" replace /> : <Landing />} />
         <Route path="/reset-password" element={<ResetPassword />} />
@@ -246,6 +229,8 @@ export default function AppRouter() {
           />
           <Route path="super-users" element={<AdminSuperUsers />} />
           <Route path="plans" element={<AdminPlans />} />
+          <Route path="health" element={<AdminHealth />} />
+          <Route path="activity" element={<AdminActivity />} />
           <Route path="devices" element={<AdminDeviceCatalogue />} />
           <Route path="settings" element={<AdminSettings />} />
           <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
@@ -263,6 +248,9 @@ export default function AppRouter() {
           <Route path="dashboard" element={<Dashboard />} />
           <Route path="sales" element={<Sales />} />
           <Route path="reporting" element={<Reporting />} />
+          <Route path="cash-ups" element={<CashUps />} />
+          <Route path="inventory/batches" element={<Batches />} />
+          <Route path="setup/scale-labels" element={<ScaleLabels />} />
           <Route path="stores" element={<Stores />} />
           <Route path="plu" element={<Plu />} />
           <Route path="users" element={<Users />} />
@@ -305,6 +293,7 @@ export default function AppRouter() {
           <Route path="till" element={<PosTill />} />
           <Route path="transactions" element={<PosTransactions />} />
           <Route path="clock" element={<PosClock />} />
+          <Route path="cash-up" element={<PosCashUp />} />
           <Route path="checklists" element={<PosChecklists />} />
           <Route path="goods-in" element={<PosGoodsIn />} />
           <Route path="devices" element={<PosDevices />} />
@@ -320,6 +309,7 @@ export default function AppRouter() {
           <Route path="till" element={<PosTill />} />
           <Route path="transactions" element={<PosTransactions />} />
           <Route path="clock" element={<PosClock />} />
+          <Route path="cash-up" element={<PosCashUp />} />
           <Route path="checklists" element={<PosChecklists />} />
           <Route path="goods-in" element={<PosGoodsIn />} />
           <Route path="devices" element={<PosDevices />} />
@@ -328,6 +318,7 @@ export default function AppRouter() {
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }

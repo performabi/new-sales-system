@@ -39,8 +39,8 @@ export function qtyPriceTotal(qty: number, unitPrice: number): number {
 }
 
 /** Totals exactly as the server works them out: each line rounded to the penny, then added. */
-export function basketTotals(tab: { items: Array<{ quantity: number; unit_price: number }>; discount?: number }) {
-  const subtotal = moneySum(tab.items.map((i) => qtyPriceTotal(round3(i.quantity), i.unit_price)));
+export function basketTotals(tab: { items: Array<{ quantity: number; unit_price: number; line_total?: number }>; discount?: number }) {
+  const subtotal = moneySum(tab.items.map((i) => i.line_total ?? qtyPriceTotal(round3(i.quantity), i.unit_price)));
   const discount = Math.min(round2(tab.discount || 0), subtotal);
   return { subtotal, discount, total: round2(subtotal - discount) };
 }

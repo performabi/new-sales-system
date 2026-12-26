@@ -2,8 +2,17 @@ import { useEffect, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
 import PinPrompt from '../../components/Pos/PinPrompt';
 
+const formatDuration = (start: string, end?: string) => {
+  const s = new Date(start).getTime();
+  const e = end ? new Date(end).getTime() : Date.now();
+  const diff = Math.floor((e - s) / 1000);
+  const h = Math.floor(diff / 3600);
+  const m = Math.floor((diff % 3600) / 60);
+  return `${h}h ${m}m`;
+};
+
 export default function PosClock() {
-  const { clockStatus, clockStatusLoading, fetchClockStatus, clockIn, clockOut } = useAppStore();
+  const { clockStatus, clockStatusLoading, fetchClockStatus, clockIn, clockOut, addToast } = useAppStore();
   const [submitting, setSubmitting] = useState(false);
   const [showPin, setShowPin] = useState(false);
   const [user, setUser] = useState<{ user_id: string; full_name: string } | null>(null);
@@ -31,7 +40,7 @@ export default function PosClock() {
     setSubmitting(true);
     const { error } = await clockIn(storeId, user.user_id, pin);
     setSubmitting(false);
-    if (error) return;
+    if (error) { addToast('error', error); return; }
     fetchClockStatus(user.user_id, pin);
   };
 
@@ -40,17 +49,8 @@ export default function PosClock() {
     setSubmitting(true);
     const { error } = await clockOut(user.user_id, pin);
     setSubmitting(false);
-    if (error) return;
+    if (error) { addToast('error', error); return; }
     fetchClockStatus(user.user_id, pin);
-  };
-
-  const formatDuration = (start: string, end?: string) => {
-    const s = new Date(start).getTime();
-    const e = end ? new Date(end).getTime() : Date.now();
-    const diff = Math.floor((e - s) / 1000);
-    const h = Math.floor(diff / 3600);
-    const m = Math.floor((diff % 3600) / 60);
-    return `${h}h ${m}m`;
   };
 
   return (

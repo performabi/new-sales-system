@@ -1,10 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useAuthStore } from '../../store/authStore';
 import { apiFetch } from '../../lib/api';
+import Modal from '../../components/UI/Modal';
 import type { SuperUser } from '../../types';
 
 export default function AdminSuperUsers() {
-  const { userType } = useAuthStore();
+  const { userType, user: me } = useAuthStore();
+  const [edit, setEdit] = useState<SuperUser | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const saveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await apiFetch(`/api/admin/super-users/${edit!.super_user_id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ full_name: edit!.full_name, role: edit!.role, is_active: edit!.is_active }) });
+    if (!res.ok) return setEditError((await res.json()).error || 'Not saved');
+    setEdit(null); void fetchUsers();
+  };
   const [users, setUsers] = useState<SuperUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [showInvite, setShowInvite] = useState(false);
@@ -113,6 +122,15 @@ export default function AdminSuperUsers() {
         </div>
       )}
 
+      {edit && <Modal isOpen onClose={() => setEdit(null)} title={`Edit ${edit.email}`}>
+        <form onSubmit={saveEdit} style={{ display: 'grid', gap: '14px' }}>
+          <label><span className="form-label">Full name</span><input className="form-input" style={{ width: '100%' }} required value={edit.full_name} onChange={(e) => setEdit({ ...edit, full_name: e.target.value })} /></label>
+          <label><span className="form-label">Role</span><select className="form-input" style={{ width: '100%' }} value={edit.role} onChange={(e) => setEdit({ ...edit, role: e.target.value as SuperUser['role'] })}><option value="super_admin">Super Admin (full access)</option><option value="support">Support (view only)</option></select></label>
+          <label style={{ display: 'flex', gap: '8px' }}><input type="checkbox" checked={edit.is_active} onChange={(e) => setEdit({ ...edit, is_active: e.target.checked })} />Can sign in to the admin area</label>
+          {editError && <p role="alert" style={{ color: 'var(--error)' }}>{editError}</p>}
+          <button className="btn btn-primary">Save</button>
+        </form></Modal>}
+
       {loading ? (
         <div style={{ textAlign: 'center', padding: '60px' }}>
           <div className="spinner" style={{ borderColor: 'var(--border-medium)', borderTopColor: 'var(--primary)' }}></div>
@@ -127,6 +145,7 @@ export default function AdminSuperUsers() {
                 <th>Role</th>
                 <th>Status</th>
                 <th>Added</th>
+                <th />
               </tr>
             </thead>
             <tbody>
@@ -144,7 +163,8 @@ export default function AdminSuperUsers() {
                       {u.is_active ? 'Active' : 'Inactive'}
                     </span>
                   </td>
-                  <td>{new Date(u.created_at).toLocaleDateString()}</td>
+                  <td>{new Date(u.created_at).toLocaleDateString('en-GB')}</td>
+                  <td>{userType === 'super_admin' && u.super_user_id !== me?.id && <button className="btn btn-sm btn-ghost" onClick={() => { setEditError(null); setEdit(u); }}>Edit</button>}</td>
                 </tr>
               ))}
             </tbody>

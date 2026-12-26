@@ -7,5 +7,5 @@ export function getCurrencySymbol(): string {
 export function formatCurrency(amount: number | string | null | undefined): string {
   const n = Number(amount ?? 0);
   if (Number.isNaN(n)) return `${getCurrencySymbol()}0.00`;
-  return `${getCurrencySymbol()}${n.toFixed(2)}`;
+  return `${n < 0 ? '-' : ''}${getCurrencySymbol()}${Math.abs(n).toFixed(2)}`;
 }

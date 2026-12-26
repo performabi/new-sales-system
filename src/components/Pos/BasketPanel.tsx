@@ -70,7 +70,7 @@ export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPi
           </div>
         )}
         {activeTab?.items.map((item: any) => (
-          <div key={item.plu_id} style={{
+          <div key={item.lineId} style={{
             display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 4px',
             borderBottom: '1px solid rgba(255,255,255,0.08)',
           }}>
@@ -85,8 +85,8 @@ export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPi
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
               <button
                 className="btn btn-ghost"
-                style={{ padding: '2px 8px', fontSize: '0.8rem' }}
-                onClick={() => updateBasketItemQty(item.plu_id, item.quantity - (item.uses_scale ? 0.001 : 1))}
+                style={{ padding: '2px 8px', fontSize: '0.8rem', visibility: item.line_total === undefined ? 'visible' : 'hidden' }}
+                onClick={() => updateBasketItemQty(item.lineId, item.quantity - (item.uses_scale ? 0.001 : 1))}
               >
                 −
               </button>
@@ -95,19 +95,19 @@ export default function BasketPanel({ onFinalise, onAddLoyalty, onNewTab, showPi
               </span>
               <button
                 className="btn btn-ghost"
-                style={{ padding: '2px 8px', fontSize: '0.8rem' }}
-                onClick={() => updateBasketItemQty(item.plu_id, item.quantity + (item.uses_scale ? 0.001 : 1))}
+                style={{ padding: '2px 8px', fontSize: '0.8rem', visibility: item.line_total === undefined ? 'visible' : 'hidden' }}
+                onClick={() => updateBasketItemQty(item.lineId, item.quantity + (item.uses_scale ? 0.001 : 1))}
               >
                 +
               </button>
             </div>
             <div style={{ fontFamily: 'monospace', fontWeight: 700, minWidth: '60px', textAlign: 'right' }}>
-              {currencySymbol}{qtyPriceTotal(item.quantity, item.unit_price).toFixed(2)}
+              {currencySymbol}{(item.line_total ?? qtyPriceTotal(item.quantity, item.unit_price)).toFixed(2)}
             </div>
             <button
               className="btn btn-ghost"
               style={{ padding: '2px 6px', fontSize: '0.7rem', color: 'var(--error)', opacity: 0.5 }}
-              onClick={() => removeFromBasket(item.plu_id)}
+              onClick={() => removeFromBasket(item.lineId)}
             >
               ✕
             </button>

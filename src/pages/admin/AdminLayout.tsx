@@ -1,15 +1,17 @@
-import { useState, useEffect } from 'react';
+import { Suspense, useState, useEffect } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { useThemeStore } from '../../store/themeStore';
 
 const NAV_ITEMS = [
   { path: '/admin/dashboard', label: 'Dashboard', icon: '📊' },
+  { path: '/admin/health', label: 'Health', icon: '🩺' },
   { path: '/admin/tenants', label: 'Tenants', icon: '🏢' },
   { path: '/admin/super-users', label: 'Team', icon: '👥' },
   { path: '/admin/plans', label: 'Plans', icon: '📋' },
+  { path: '/admin/devices', label: 'Tills and Devices', icon: '🖨️' },
+  { path: '/admin/activity', label: 'Activity', icon: '📜' },
   { path: '/admin/settings', label: 'Settings', icon: '⚙️' },
-  { path: '/admin/devices', label: 'Device Catalogue', icon: '🖨️' },
 ];
 
 export default function AdminLayout() {
@@ -199,7 +201,7 @@ export default function AdminLayout() {
       </aside>
 
       <main style={{ flex: 1, overflow: 'auto', padding: '32px', transition: 'padding 0.2s' }}>
-        <Outlet />
+        <Suspense fallback={<div className="loading-spinner"><div className="spinner" /></div>}><Outlet /></Suspense>
       </main>
     </div>
   );

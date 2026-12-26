@@ -11,6 +11,9 @@ export default function AdminTenantProvision() {
   const [planId, setPlanId] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
   const [adminName, setAdminName] = useState('');
+  const [legal, setLegal] = useState('');
+  const [store, setStore] = useState({ name: '', address: '', postcode: '', vat_number: '' });
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -19,8 +22,9 @@ export default function AdminTenantProvision() {
     apiFetch('/api/admin/plans')
       .then((r) => r.json())
       .then((data) => {
-        setPlans(data);
-        if (data.length > 0) setPlanId(data[0].plan_id);
+        const open = (data as TenantPlan[]).filter((p) => p.is_active);
+        setPlans(open);
+        if (open.length > 0) setPlanId(open[0].plan_id);
       })
       .catch(() => {});
   }, []);
@@ -34,6 +38,7 @@ export default function AdminTenantProvision() {
     e.preventDefault();
     setError(null);
     setSuccess(null);
+    setWarnings([]);
 
     if (!name || !slug || !planId || !adminEmail || !adminName) {
       setError('All fields are required');
@@ -45,7 +50,7 @@ export default function AdminTenantProvision() {
       const res = await apiFetch('/api/admin/provision-tenant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, slug, plan_id: planId, admin_email: adminEmail, admin_name: adminName }),
+        body: JSON.stringify({ name, slug, plan_id: planId, admin_email: adminEmail, admin_name: adminName, legal_name: legal, store }),
       });
 
       const data = await res.json();
@@ -54,7 +59,10 @@ export default function AdminTenantProvision() {
         return;
       }
 
-      setSuccess(`Tenant "${name}" created! Tenant ID: ${data.tenant_id}. Invite sent to ${adminEmail}.`);
+      setSuccess(`${name} is ready.${data.warnings.length ? '' : ` An invite was sent to ${adminEmail}.`}`);
+      setWarnings(data.warnings);
+      setLegal('');
+      setStore({ name: '', address: '', postcode: '', vat_number: '' });
       setName('');
       setSlug('');
       setAdminEmail('');
@@ -74,13 +82,15 @@ export default function AdminTenantProvision() {
         </button>
         <h1 style={{ fontSize: '1.75rem', margin: 0 }}>Provision New Company</h1>
         <p style={{ color: 'var(--text-muted)', marginTop: '4px' }}>
-          This will create a new database schema, register the tenant, and invite the admin.
+          Creates the company with its own private data area, its first store and starter categories, and invites the main user.
         </p>
       </div>
 
       {success && (
         <div className="card" style={{ padding: '20px', marginBottom: '24px', border: '1px solid #088f8f', background: 'rgba(8,143,143,0.1)' }}>
           <p style={{ color: '#088f8f', fontWeight: 600 }}>✅ {success}</p>
+          {warnings.map((w) => <p key={w} style={{ marginTop: '8px' }}>{w}</p>)}
+          <button className="btn btn-ghost btn-sm" style={{ marginTop: '12px' }} onClick={() => navigate('/admin/tenants')}>See All Companies</button>
         </div>
       )}
 
@@ -92,7 +102,7 @@ export default function AdminTenantProvision() {
           </div>
 
           <div className="form-group">
-            <label className="form-label">Slug (URL-friendly)</label>
+            <label className="form-label">Web address name</label>
             <input className="form-input" value={slug} onChange={(e) => setSlug(e.target.value)} required style={{ fontFamily: 'monospace' }} />
           </div>
 
@@ -108,10 +118,19 @@ export default function AdminTenantProvision() {
             </select>
           </div>
 
+          <div className="form-group">
+            <label className="form-label" htmlFor="pv-legal">Legal company name (optional)</label>
+            <input id="pv-legal" className="form-input" value={legal} onChange={(e) => setLegal(e.target.value)} placeholder="Shown in the loyalty terms" />
+          </div>
+          <h3 style={{ fontSize: '1rem', margin: '24px 0 12px' }}>First store (optional)</h3>
+          {([['name', 'Store name'], ['address', 'Address'], ['postcode', 'Postcode'], ['vat_number', 'VAT number']] as const).map(([k, label]) => (
+            <div className="form-group" key={k}><label className="form-label" htmlFor={`pv-${k}`}>{label}</label>
+              <input id={`pv-${k}`} className="form-input" value={store[k]} required={!!store.name && k !== 'vat_number' && k !== 'name'} onChange={(e) => setStore({ ...store, [k]: e.target.value })} /></div>))}
+
           <hr style={{ border: 'none', borderTop: '1px solid var(--border-medium)', margin: '24px 0' }} />
 
           <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '16px' }}>
-            The tenant admin will receive an invite email to set their password.
+            They get an email to set their password. If they already have a login, it will open this company too.
           </p>
 
           <div className="form-group">

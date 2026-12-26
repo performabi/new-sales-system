@@ -5,6 +5,8 @@ import type { Plu, VatClass } from '../../types';
 import DataTable from '../../components/UI/DataTable';
 import Modal from '../../components/UI/Modal';
 import PriceSchedule from './PriceSchedule';
+import PluImport from './PluImport';
+import { ALLERGENS } from '../../lib/allergens';
 import { formatCurrency, getCurrencySymbol } from '../../lib/formatCurrency';
 
 const VAT_OPTIONS: { value: VatClass; label: string }[] = [
@@ -25,15 +27,17 @@ const VAT_LABEL: Record<VatClass, string> = {
   exempt:    'No VAT',
 };
 
-const STORE_KEYS = [
-  'store_001','store_002','store_003','store_004','store_005',
-  'store_006','store_007','store_008','store_009',
-] as const;
+const STORE_KEYS = Array.from({ length: 30 }, (_, i) => `store_${String(i + 1).padStart(3, '0')}` as `store_0${string}`);
 
-type StoreKey = typeof STORE_KEYS[number];
+type StoreKey = `store_0${string}`;
 
 // Build an empty PLU form payload
-function emptyForm() {
+type PluForm = {
+  plu_number: string; name: string; category_id: string | null; vat_class: VatClass; uses_scale: boolean; ean: string;
+  headoffice_price: string; allergens: string[];
+} & Record<StoreKey, string>;
+
+function emptyForm(): PluForm {
   return {
     plu_number: '',
     name: '',
@@ -42,9 +46,8 @@ function emptyForm() {
     uses_scale: false,
     ean: '',
     headoffice_price: '' as string,
-    store_001: '' as string, store_002: '' as string, store_003: '' as string,
-    store_004: '' as string, store_005: '' as string, store_006: '' as string,
-    store_007: '' as string, store_008: '' as string, store_009: '' as string,
+    allergens: [] as string[],
+    ...(Object.fromEntries(STORE_KEYS.map((k) => [k, ''])) as Record<StoreKey, string>),
   };
 }
 
@@ -64,6 +67,7 @@ export default function PluPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
   const [scheduling, setScheduling] = useState<Plu | null>(null);
+  const [importing, setImporting] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(emptyForm());
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -134,15 +138,8 @@ export default function PluPage() {
       uses_scale: plu.uses_scale,
       ean: plu.ean ?? '',
       headoffice_price: plu.headoffice_price != null ? String(plu.headoffice_price) : '',
-      store_001: plu.store_001 != null ? String(plu.store_001) : '',
-      store_002: plu.store_002 != null ? String(plu.store_002) : '',
-      store_003: plu.store_003 != null ? String(plu.store_003) : '',
-      store_004: plu.store_004 != null ? String(plu.store_004) : '',
-      store_005: plu.store_005 != null ? String(plu.store_005) : '',
-      store_006: plu.store_006 != null ? String(plu.store_006) : '',
-      store_007: plu.store_007 != null ? String(plu.store_007) : '',
-      store_008: plu.store_008 != null ? String(plu.store_008) : '',
-      store_009: plu.store_009 != null ? String(plu.store_009) : '',
+      allergens: plu.allergens ?? [],
+      ...(Object.fromEntries(STORE_KEYS.map((k) => [k, plu[k] != null ? String(plu[k]) : ''])) as Record<StoreKey, string>),
     });
     setError(null);
     setIsModalOpen(true);
@@ -170,15 +167,8 @@ export default function PluPage() {
       uses_scale: form.uses_scale,
       ean: form.ean.trim() || null,
       headoffice_price: toNullableDecimal(form.headoffice_price),
-      store_001: toNullableDecimal(form.store_001),
-      store_002: toNullableDecimal(form.store_002),
-      store_003: toNullableDecimal(form.store_003),
-      store_004: toNullableDecimal(form.store_004),
-      store_005: toNullableDecimal(form.store_005),
-      store_006: toNullableDecimal(form.store_006),
-      store_007: toNullableDecimal(form.store_007),
-      store_008: toNullableDecimal(form.store_008),
-      store_009: toNullableDecimal(form.store_009),
+      allergens: form.allergens,
+      ...(Object.fromEntries(STORE_KEYS.filter((k) => storesWithNumber.some((x) => `store_${x.store_number}` === k)).map((k) => [k, toNullableDecimal(form[k])])) as Record<StoreKey, number | null>),
     };
 
     let res: { error: string | null };
@@ -248,9 +238,10 @@ export default function PluPage() {
     <div className="page-content">
       <div className="page-header">
         <h1>PLU Registration &amp; Pricing</h1>
-        <button className="btn btn-primary" onClick={openCreateModal}>
-          + Add PLU
-        </button>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <button className="btn btn-ghost" onClick={() => setImporting(true)}>Import from Spreadsheet</button>
+          <button className="btn btn-primary" onClick={openCreateModal}>+ Add PLU</button>
+        </div>
       </div>
 
       {/* ── Filter Bar ── */}
@@ -311,6 +302,7 @@ export default function PluPage() {
         <DataTable columns={columns} data={tableData} emptyMessage="No PLUs found." />
       )}
 
+      {importing && <PluImport onClose={() => setImporting(false)} onDone={() => { fetchPlus(); fetchPluCategories(); }} />}
       {scheduling && <PriceSchedule plu={scheduling} stores={stores} onClose={() => { setScheduling(null); fetchPlus(); }} />}
 
       {/* ── Add / Edit Modal ── */}
@@ -404,6 +396,16 @@ export default function PluPage() {
               <span style={{ fontSize: '0.92rem', fontWeight: 500 }}>Scale Item (sold in kilos)</span>
             </label>
           </div>
+
+          <fieldset style={{ border: '1px solid var(--border-light)', borderRadius: '8px', padding: '12px 14px' }}>
+            <legend className="form-label" style={{ padding: '0 6px' }}>Contains these allergens</legend>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: '8px' }}>
+              {ALLERGENS.map((x) => (
+                <label key={x} style={{ display: 'flex', gap: '6px', alignItems: 'center', textTransform: 'capitalize', fontSize: '0.88rem' }}>
+                  <input type="checkbox" checked={form.allergens.includes(x)} onChange={(e) => setForm((f) => ({ ...f, allergens: e.target.checked ? [...f.allergens, x] : f.allergens.filter((y) => y !== x) }))} />{x}
+                </label>))}
+            </div>
+          </fieldset>
 
           {/* ── Pricing Section ── */}
           <div style={{ marginTop: 8, borderTop: '1px solid var(--border-light)', paddingTop: 14 }}>

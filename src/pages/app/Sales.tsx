@@ -3,27 +3,32 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
 import { useAuthStore } from '../../store/authStore';
 import { apiFetch } from '../../lib/api';
+import type { SalesTotals } from '../../types';
+import { localToday } from '../../lib/math';
 import { formatCurrency } from '../../lib/formatCurrency';
 
+const PAGE = 100;
 const PAYMENT_METHODS = ['cash', 'card', 'bank_transfer', 'contactless', 'transfer'];
 
 function dateNDaysAgo(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() - days);
-  return d.toISOString().slice(0, 10);
+  return localToday(d);
 }
 
 export default function Sales() {
   const profile = useAuthStore((s) => s.profile);
-  const { stores, fetchStores } = useAppStore();
+  const { stores, fetchStores, addToast } = useAppStore();
 
   const [startDate, setStartDate] = useState(dateNDaysAgo(6));
-  const [endDate, setEndDate] = useState(new Date().toISOString().slice(0, 10));
+  const [endDate, setEndDate] = useState(localToday());
   const [storeId, setStoreId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('');
 
   const [transactions, setTransactions] = useState<any[]>([]);
+  const [totals, setTotals] = useState<SalesTotals | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -31,47 +36,44 @@ export default function Sales() {
     if (stores.length === 0) fetchStores();
   }, [stores.length, fetchStores]);
 
+  const query = new URLSearchParams({ start_date: startDate, end_date: endDate, ...(storeId ? { store_id: storeId } : {}), ...(paymentMethod ? { payment_method: paymentMethod } : {}) }).toString();
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     (async () => {
-      let url = `/api/sales?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`;
-      if (storeId) url += `&store_id=${encodeURIComponent(storeId)}`;
-      if (paymentMethod) url += `&payment_method=${encodeURIComponent(paymentMethod)}`;
       try {
-        const res = await apiFetch(url);
-        if (res.ok && !cancelled) {
-          const data = await res.json();
-          setTransactions(data ?? []);
-        }
+        const [list, sums] = await Promise.all([apiFetch(`/api/sales?${query}&limit=${PAGE}`), apiFetch(`/api/sales/totals?${query}`)]);
+        if (!list.ok || !sums.ok) throw new Error((await (list.ok ? sums : list).json()).error);
+        const [rows, t] = [await list.json(), await sums.json()];
+        if (!cancelled) { setTransactions(rows); setTotals(t); }
       } catch (err) {
-        console.error('fetchSales error:', err);
+        if (!cancelled) addToast('error', `Sales could not be loaded. ${(err as Error).message || ''}`);
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [startDate, endDate, storeId, paymentMethod, refreshKey]);
+  }, [query, refreshKey, addToast]);
+
+  const more = async () => {
+    setLoadingMore(true);
+    const res = await apiFetch(`/api/sales?${query}&limit=${PAGE}&offset=${transactions.length}`).catch(() => null);
+    if (res?.ok) {
+      const rows = await res.json();
+      // A sale rung up meanwhile shifts the pages along, so never list one twice
+      setTransactions((old) => { const seen = new Set(old.map((t) => t.transaction_id)); return [...old, ...rows.filter((t: any) => !seen.has(t.transaction_id))]; });
+    } else addToast('error', 'More sales could not be loaded');
+    setLoadingMore(false);
+  };
 
   const setPreset = (days: number) => {
     setStartDate(dateNDaysAgo(days));
-    setEndDate(new Date().toISOString().slice(0, 10));
+    setEndDate(localToday());
   };
 
   const storeMap = useMemo(() => new Map(stores.map((s) => [s.store_id, s.name])), [stores]);
 
-  const summary = useMemo(() => {
-    let count = 0;
-    let total = 0;
-    let discounts = 0;
-    for (const tx of transactions) {
-      if (tx.status === 'void') continue;
-      count += 1;
-      total += Number(tx.total_amount) || 0;
-      discounts += Number(tx.discount_amount) || 0;
-    }
-    return { count, total, discounts };
-  }, [transactions]);
+  const summary = { count: totals?.count ?? 0, total: totals?.total ?? 0, discounts: totals?.discounts ?? 0, refunds: totals?.refunds ?? 0 };
 
   return (
     <div className="page-content">
@@ -144,7 +146,7 @@ export default function Sales() {
           <div style={{ fontSize: '1.9rem', fontWeight: 700, color: 'var(--accent)' }}>
             {loading ? '…' : formatCurrency(summary.total)}
           </div>
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '4px' }}>Total Sold</div>
+          <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '4px' }}>Net Sales{summary.refunds > 0 ? `, after ${formatCurrency(summary.refunds)} refunded` : ''}</div>
         </div>
         <div className="card" style={{ padding: '20px', textAlign: 'center' }}>
           <div style={{ fontSize: '1.9rem', fontWeight: 700, color: '#ffbd59' }}>
@@ -186,8 +188,8 @@ export default function Sales() {
                     <td>{(tx.sale_items || []).length}</td>
                     <td style={{ textTransform: 'capitalize' }}>{tx.payment_method}</td>
                     <td>
-                      <span className={`badge ${tx.status === 'void' ? 'badge-danger' : 'badge-success'}`}>
-                        {tx.status}
+                      <span className={`badge ${tx.status === 'void' ? 'badge-danger' : tx.refund_of ? 'badge-warning' : 'badge-success'}`}>
+                        {tx.refund_of ? 'refund' : tx.status}
                       </span>
                     </td>
                     <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 700 }}>
@@ -227,9 +229,10 @@ export default function Sales() {
                             )}
                           </tbody>
                         </table>
+                        {tx.review_reason && <div style={{ padding: '8px 12px', fontSize: '0.8rem', color: 'var(--warning)' }}>Please check: {tx.review_reason}</div>}
                         {tx.payment_note && (
                           <div style={{ padding: '8px 12px', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                            Note: {tx.payment_note}
+                            {tx.refund_of ? 'Refund reason' : 'Note'}: {tx.payment_note}
                           </div>
                         )}
                       </td>
@@ -239,6 +242,12 @@ export default function Sales() {
               ))}
             </tbody>
           </table>
+          {totals && transactions.length < totals.rows && (
+            <div style={{ padding: '16px', textAlign: 'center' }}>
+              <span style={{ marginRight: '12px', color: 'var(--text-muted)' }}>{transactions.length} of {totals.rows}</span>
+              <button className="btn btn-ghost" onClick={more} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Show More'}</button>
+            </div>
+          )}
         </div>
       )}
     </div>

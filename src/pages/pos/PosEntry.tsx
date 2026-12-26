@@ -147,7 +147,7 @@ export default function PosEntry() {
                 return;
               }
             }
-          } catch {}
+          } catch { /* carry on with the address already open */ }
         }
         navigate(`/pos/${encodeURIComponent(slug)}/${encodeURIComponent(storeRef)}/dashboard`, { replace: true });
       }

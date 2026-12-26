@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, protocol, session, type IpcMainInvokeEvent } from 'electron';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { LocalDevices } from '../../src/devices/desktop';
@@ -7,6 +8,7 @@ import { Engine, type ApiRequest } from './engine';
 import { storageKey } from './key';
 import { print } from './printer';
 import { ScaleService } from './scale';
+import { download } from './update';
 import { listPorts, serialAccess } from './serial';
 import { Store } from './store';
 
@@ -28,7 +30,7 @@ async function serve(engine: Engine, req: Request): Promise<Response> {
   if (url.host !== 'till') return new Response(null, { status: 404 });
   if (url.pathname.startsWith('/api/')) {
     const text = req.method === 'GET' ? '' : await req.text();
-    let body: any = {};
+    let body: any;
     try { body = text ? JSON.parse(text) : {}; } catch { return Response.json({ error: 'Invalid request' }, { status: 400 }); }
     const r: ApiRequest = { method: req.method, path: url.pathname.slice(5), query: Object.fromEntries(url.searchParams), headers: Object.fromEntries(req.headers), body };
     const out = await engine.handle(r);
@@ -95,6 +97,23 @@ async function start() {
   on('sync', async () => { await engine.sync(true); return engine.status(); });
   on('problems', () => engine.problems());
   on('pair', (server: string, code: string) => engine.pair(String(server), String(code)));
+  let updating = false;
+  on('update', async () => {
+    const r = engine.release();
+    if (!r) return { ok: false, error: 'This till is up to date' };
+    if (updating) return { ok: false, error: 'The update is already downloading' };
+    updating = true;
+    try {
+      const folder = path.join(dir, 'updates');
+      await fs.rm(folder, { recursive: true, force: true }); await fs.mkdir(folder, { recursive: true });
+      const file = await download(r, folder);
+      if (process.platform !== 'win32') return { ok: false, error: 'Updates can only be installed on Windows' };
+      // The installer closes this app, replaces it and starts it again. Saved sales are not touched.
+      spawn(file, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' }).unref();
+      setTimeout(() => app.quit(), 500);
+      return { ok: true };
+    } catch (e) { return { ok: false, error: (e as Error).message }; } finally { updating = false; }
+  });
   on('devices:state', () => devices);
   on('devices:list', async () => ({ ports: await listPorts().catch(() => []), printers: await printers() }));
   on('devices:local', () => local());
