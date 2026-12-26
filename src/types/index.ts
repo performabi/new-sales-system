@@ -162,6 +162,10 @@ export interface PurchaseOrder {
   };
   stores?: {
     name: string;
+    address?: string | null;
+    postcode?: string | null;
+    vat_number?: string | null;
+    store_number?: string | null;
   };
   purchase_order_items?: PurchaseOrderItem[];
 }
@@ -201,16 +205,18 @@ export interface SupplierProductWithPlu extends SupplierProduct {
   };
 }
 
-export interface SuggestionItem {
-  plu_id: string;
-  plu_number: string;
-  plu_name: string;
-  avg_receipt_8wk: number;
-  avg_daily_sales: number;
-  lead_time_days: number;
-  in_stock: number;
-  on_order: number;
+/** What the store sold and holds of a product. Shown on screen, never printed. */
+export interface ProductFacts { plu_id: string; plu_number: string; plu_name: string; cost_price: number; sold_qty: number; sold_days: number; in_stock: number }
+
+export interface SuggestionItem extends ProductFacts {
   supplier_sku?: string;
+  avg_daily_sales: number;
+  every_days: number;
+  deliveries: number;
+  usual_qty: number;
+  lead_time_days: number;
+  on_order: number;
+  days_left: number | null;
   suggested_qty: number;
 }
 
@@ -220,6 +226,8 @@ export interface SuggestedPO {
   store_id: string;
   store_name: string;
   items: SuggestionItem[];
+  /** The supplier's other products, which can be added by hand */
+  others: SuggestionItem[];
   total_suggested_cost: number;
 }
 

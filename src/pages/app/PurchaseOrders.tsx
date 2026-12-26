@@ -5,6 +5,10 @@ import { useAppStore } from '../../store/appStore';
 import { useAuthStore } from '../../store/authStore';
 import DataTable from '../../components/UI/DataTable';
 import { formatCurrency } from '../../lib/formatCurrency';
+import { purchaseOrderHtml } from '../../lib/poPrint';
+import SuggestionCard from '../../components/PurchaseOrders/SuggestionCard';
+import { lineCost, type Line } from '../../lib/poLines';
+import OrderModal from '../../components/PurchaseOrders/OrderModal';
 
 export default function PurchaseOrders() {
   const navigate = useNavigate();
@@ -17,9 +21,12 @@ export default function PurchaseOrders() {
     savePoDraft,
   } = useAppStore();
   const profile = useAuthStore((s) => s.profile);
+  const companies = useAuthStore((s) => s.companies);
+  const support = useAuthStore((s) => s.support);
+  const [openPo, setOpenPo] = useState<string | null>(null);
 
   const [selectedStoreId, setSelectedStoreId] = useState('');
-  const [editingQty, setEditingQty] = useState<Record<string, number>>({});
+  const [edited, setEdited] = useState<Record<string, Line[]>>({});
   const [creating, setCreating] = useState(false);
   const [storeFilter, setStoreFilter] = useState('');
   const [dateFrom, setDateFrom] = useState('');
@@ -33,43 +40,34 @@ export default function PurchaseOrders() {
     fetchUsers();
   }, [fetchPurchaseOrders, fetchSuppliers, fetchStores, fetchUsers]);
 
-  useEffect(() => {
-    // Reset editing quantities when suggestions change
-    const qtyMap: Record<string, number> = {};
-    for (const sug of poSuggestions) {
-      for (const item of sug.items) {
-        qtyMap[item.plu_id] = item.suggested_qty;
-      }
-    }
-    setEditingQty(qtyMap);
-  }, [poSuggestions]);
-
   const [generated, setGenerated] = useState<string | null>(null);
   const handleGenerate = () => {
     if (!selectedStoreId) return;
     setGenerated(selectedStoreId);
+    setEdited({});
     clearSuggestions();
     fetchPoSuggestions(selectedStoreId);
   };
+
+  // What will be ordered: the suggestion until a line is changed
+  const linesFor = (sug: (typeof poSuggestions)[number]): Line[] => edited[sug.supplier_id] ?? sug.items.map((i) => ({ plu_id: i.plu_id, qty: String(i.suggested_qty) }));
 
   const handleCreateDrafts = async () => {
     if (!selectedStoreId) return;
     setCreating(true);
     let hasError = false;
     for (const sug of poSuggestions) {
-      const items = sug.items
-        .filter((item) => (editingQty[item.plu_id] ?? 0) > 0)
-        .map((item) => ({
-          plu_id: item.plu_id,
-          quantity_ordered: editingQty[item.plu_id] ?? item.suggested_qty,
-          cost_price_at_order: 0, // will use the supplier_product cost_price
-        }));
+      const lines = linesFor(sug).filter((l) => Number(l.qty) > 0);
+      const items = lines.map((l) => ({ plu_id: l.plu_id, quantity_ordered: Number(l.qty), cost_price_at_order: 0 })); // the server takes the supplier's price
+      const lead = Math.max(0, ...[...sug.items, ...sug.others].filter((i) => lines.some((l) => l.plu_id === i.plu_id)).map((i) => i.lead_time_days));
+      const due = new Date(Date.now() + lead * 86_400_000).toLocaleDateString('en-CA'); // YYYY-MM-DD
       if (items.length === 0) continue;
       const result = await savePoDraft({
         supplier_id: sug.supplier_id,
         store_id: selectedStoreId,
         items,
         created_by: profile?.user_id,
+        expected_delivery_date: due,
       });
       if (result.error) {
         hasError = true;
@@ -86,95 +84,8 @@ export default function PurchaseOrders() {
   const handlePrint = (po: any) => {
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
-
-    const supplier = suppliers.find((s) => s.supplier_id === po.supplier_id);
-    const bankDetails = supplier?.bank_details;
-
-    const itemsRows = (po.purchase_order_items || []).map((item: any) => `
-      <tr>
-        <td style="padding: 8px; border-bottom: 1px solid #ddd;">${item.plu?.plu_number || 'N/A'}</td>
-        <td style="padding: 8px; border-bottom: 1px solid #ddd;">${item.plu?.name || 'N/A'}</td>
-        <td style="padding: 8px; border-bottom: 1px solid #ddd; text-align: center;">${item.quantity_ordered}</td>
-        <td style="padding: 8px; border-bottom: 1px solid #ddd; text-align: right;">${formatCurrency(item.cost_price_at_order)}</td>
-        <td style="padding: 8px; border-bottom: 1px solid #ddd; text-align: right;">${formatCurrency(Number(item.cost_price_at_order) * item.quantity_ordered)}</td>
-      </tr>
-    `).join('');
-
-    printWindow.document.write(`
-      <html>
-        <head>
-          <title>Purchase Order ${po.po_number}</title>
-          <style>
-            body { font-family: sans-serif; color: #333; padding: 20px; line-height: 1.4; }
-            table { width: 100%; border-collapse: collapse; margin-top: 20px; }
-            th { background-color: #f2f2f2; text-align: left; padding: 8px; border-bottom: 2px solid #ddd; }
-          </style>
-        </head>
-        <body>
-          <div style="display: flex; justify-content: space-between; border-bottom: 3px solid #333; padding-bottom: 10px;">
-            <div>
-              <h1 style="margin: 0; font-size: 28px;">PURCHASE ORDER</h1>
-              <p style="margin: 4px 0 0 0; color: #666;">Sales System Head Office</p>
-            </div>
-            <div style="text-align: right;">
-              <h3 style="margin: 0;">Order No: ${po.po_number}</h3>
-              <p style="margin: 4px 0 0 0;">Date: ${new Date(po.created_at).toLocaleDateString()}</p>
-            </div>
-          </div>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px;">
-            <div>
-              <strong>Vendor:</strong>
-              <p style="margin: 4px 0;">
-                ${supplier?.name || 'Unknown Supplier'}<br>
-                ${supplier?.address || ''}<br>
-                Email: ${supplier?.contact_email || ''}<br>
-                Phone: ${supplier?.phone || ''}
-              </p>
-              ${supplier?.vat_number ? `<p style="margin: 4px 0;">VAT Reg: ${supplier.vat_number}</p>` : ''}
-              ${supplier?.company_reg_number ? `<p style="margin: 4px 0;">Company Reg: ${supplier.company_reg_number}</p>` : ''}
-            </div>
-            <div>
-              <strong>Deliver To:</strong>
-              <p style="margin: 4px 0;">
-                Head Office Warehouse / Assigned Store<br>
-                Store Location ID: ${po.store_id}
-              </p>
-            </div>
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <th>Code</th>
-                <th>Description</th>
-                <th style="text-align: center;">Qty</th>
-                <th style="text-align: right;">Unit Cost</th>
-                <th style="text-align: right;">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${itemsRows}
-            </tbody>
-          </table>
-          <div style="margin-top: 20px; display: flex; justify-content: space-between;">
-            <div>
-              ${bankDetails?.bank_name ? `
-                <div style="font-size: 12px; color: #666; border: 1px solid #ddd; padding: 10px; border-radius: 4px;">
-                  <strong>Remittance Details:</strong><br>
-                  Bank: ${bankDetails.bank_name}<br>
-                  Sort Code: ${bankDetails.sort_code || ''}<br>
-                  Account Number: ${bankDetails.account_number || ''}
-                </div>
-              ` : ''}
-            </div>
-            <div style="text-align: right; width: 250px;">
-              <div style="font-size: 18px; font-weight: bold; border-top: 2px solid #333; padding-top: 8px;">
-                TOTAL: ${formatCurrency(po.total_cost)}
-              </div>
-            </div>
-          </div>
-        </body>
-      </html>
-    `);
+    const company = support?.name ?? companies.find((c) => c.slug === slug)?.name ?? '';
+    printWindow.document.write(purchaseOrderHtml(po, suppliers.find((s) => s.supplier_id === po.supplier_id), company));
     printWindow.document.close();
     printWindow.print();
   };
@@ -232,6 +143,7 @@ export default function PurchaseOrders() {
       total_cost: formatCurrency(po.total_cost),
       actions: (
         <div style={{ display: 'flex', gap: '8px' }}>
+          <button className="btn btn-ghost btn-sm" onClick={() => setOpenPo(po.po_id)}>{po.status === 'draft' ? 'View / Edit' : 'View'}</button>
           <button className="btn btn-secondary btn-sm" onClick={() => handlePrint(po)}>🖨️ PDF / Print</button>
           {po.status === 'draft' && (
             <button className="btn btn-primary btn-sm" onClick={() => handleLock(po.po_id)}>🔒 Finalize & Lock</button>
@@ -241,7 +153,8 @@ export default function PurchaseOrders() {
     };
   });
 
-  const totalSuggestedCost = poSuggestions.reduce((sum, s) => sum + s.total_suggested_cost, 0);
+  const totalSuggestedCost = poSuggestions.reduce((sum, s) => sum + lineCost(s, linesFor(s)), 0);
+  const orderCount = poSuggestions.filter((s) => linesFor(s).some((l) => Number(l.qty) > 0)).length;
 
   return (
     <div className="page-content">
@@ -282,63 +195,22 @@ export default function PurchaseOrders() {
         )}
 
         {!poSuggestionsLoading && poSuggestions.length === 0 && generated && generated === selectedStoreId && (
-          <p role="status" style={{ marginTop: '12px', color: 'var(--text-muted)' }}>Nothing to order. Stock and open orders already cover expected sales, or no product has a preferred supplier.</p>
+          <p role="status" style={{ marginTop: '12px', color: 'var(--text-muted)' }}>No supplier has a preferred product yet. Set one in Setup, then Suppliers.</p>
         )}
 
         {poSuggestions.length > 0 && !poSuggestionsLoading && (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <span style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>
-                {poSuggestions.length} supplier{poSuggestions.length > 1 ? 's' : ''} · {poSuggestions.reduce((c, s) => c + s.items.length, 0)} items · Total: {formatCurrency(totalSuggestedCost)}
+                {orderCount} supplier{orderCount === 1 ? '' : 's'} · {poSuggestions.reduce((c, s) => c + linesFor(s).length, 0)} lines · Total: {formatCurrency(totalSuggestedCost)}
               </span>
-              <button className="btn btn-primary" onClick={handleCreateDrafts} disabled={creating}>
-                {creating ? 'Creating Drafts…' : `Create Draft PO${poSuggestions.length > 1 ? 's' : ''}`}
+              <button className="btn btn-primary" onClick={handleCreateDrafts} disabled={creating || !orderCount}>
+                {creating ? 'Creating Drafts…' : `Create Draft PO${orderCount > 1 ? 's' : ''}`}
               </button>
             </div>
 
             {poSuggestions.map((sug) => (
-              <div key={sug.supplier_id} className="card" style={{ marginBottom: '16px', padding: '16px 20px' }}>
-                <h4 style={{ marginBottom: '12px', color: 'var(--primary)' }}>{sug.supplier_name}</h4>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>PLU</th>
-                      <th>Name</th>
-                      <th>SKU</th>
-                      <th>Avg Daily Sales</th>
-                      <th>Avg Receipt (8wk)</th>
-                      <th>Lead (d)</th>
-                      <th>In Stock</th>
-                      <th>On Order</th>
-                      <th>Suggested Qty</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sug.items.map((item) => (
-                      <tr key={item.plu_id}>
-                        <td style={{ fontFamily: 'monospace' }}>{item.plu_number}</td>
-                        <td>{item.plu_name}</td>
-                        <td style={{ color: 'var(--text-muted)' }}>{item.supplier_sku || '—'}</td>
-                        <td>{item.avg_daily_sales}</td>
-                        <td>{item.avg_receipt_8wk}</td>
-                        <td>{item.lead_time_days}</td>
-                        <td>{item.in_stock}</td>
-                        <td>{item.on_order}</td>
-                        <td>
-                          <input
-                            type="number"
-                            min="0"
-                            className="form-input"
-                            style={{ width: '80px', padding: '4px 8px', fontSize: '0.85rem' }}
-                            value={editingQty[item.plu_id] ?? item.suggested_qty}
-                            onChange={(e) => setEditingQty((prev) => ({ ...prev, [item.plu_id]: parseInt(e.target.value, 10) || 0 }))}
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <SuggestionCard key={sug.supplier_id} sug={sug} lines={linesFor(sug)} onChange={(lines) => setEdited((all) => ({ ...all, [sug.supplier_id]: lines }))} />
             ))}
           </>
         )}
@@ -394,6 +266,7 @@ export default function PurchaseOrders() {
       ) : (
         <DataTable columns={columns} data={tableData} emptyMessage="No purchase orders generated." />
       )}
+      {openPo && <OrderModal poId={openPo} onClose={() => setOpenPo(null)} onSaved={() => void fetchPurchaseOrders()} />}
     </div>
   );
 }

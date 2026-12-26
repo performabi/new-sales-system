@@ -6,9 +6,11 @@ interface ModalProps {
   onClose: () => void;
   title: string;
   children: React.ReactNode;
+  /** For tables that need the room */
+  wide?: boolean;
 }
 
-export default function Modal({ isOpen, onClose, title, children }: ModalProps) {
+export default function Modal({ isOpen, onClose, title, children, wide }: ModalProps) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -36,7 +38,7 @@ export default function Modal({ isOpen, onClose, title, children }: ModalProps) 
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-content" role="dialog" aria-modal="true">
+      <div className="modal-content" style={wide ? { maxWidth: '960px', background: 'var(--bg-actions)' } : undefined} role="dialog" aria-modal="true">
         <div className="modal-header">
           <h2>{title}</h2>
           <button className="modal-close" onClick={onClose} aria-label="Close modal">

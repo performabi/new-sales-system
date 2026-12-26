@@ -12,6 +12,7 @@ import { ALLERGENS } from '../lib/allergens.js';
 import { recordError } from './errors.js';
 import { audit, handlePlatform, type Admin } from './platform.js';
 import { handleShop, receiptDesign } from './shop.js';
+import { handleOrders, PO_SELECT } from './orders.js';
 import { toCsv, toPdf } from './reportOutput.js';
 import { BUSINESS_TZ, dayStart, dayEnd, isDay, localDate, localDateTime } from './dates.js';
 
@@ -318,6 +319,9 @@ export default async function handler(req: any, res: any) {
     // Refunds, cash-up, batches, stores, scale labels (src/server/shop.ts)
     if (actor && (await handleShop(env, req, res, actor, path, method, body))) return;
 
+    // Order suggestions and draft editing (src/server/orders.ts)
+    if (actor && (await handleOrders(env, res, actor, path, method, body))) return;
+
     // Users (src/server/users.ts)
     if (path[0] === 'users') return await handleUsers(env, req, res, actor!, path, method, body);
 
@@ -378,7 +382,7 @@ export default async function handler(req: any, res: any) {
     // Purchase Orders
     if (path[0] === 'purchase-orders') {
       if (method === 'GET' && !path[1]) {
-        const { data, error } = await supabaseAdmin.from('purchase_orders').select('*, suppliers(name), stores(name), purchase_order_items(*, plu(name, plu_number))').order('created_at', { ascending: false });
+        const { data, error } = await supabaseAdmin.from('purchase_orders').select(PO_SELECT).order('created_at', { ascending: false });
         if (error) return res.status(400).json({ error: error.message });
         return res.json(data);
       }
@@ -416,7 +420,7 @@ export default async function handler(req: any, res: any) {
         // The order may already have had lines, so total everything on it
         const { data: allLines } = await supabaseAdmin.from('purchase_order_items').select('quantity_ordered, cost_price_at_order').eq('po_id', po.po_id);
         const totalCost = Math.round((allLines || []).reduce((t: number, l: any) => t + Number(l.quantity_ordered) * Number(l.cost_price_at_order), 0) * 100) / 100;
-        const { data: finalPo } = await supabaseAdmin.from('purchase_orders').update({ total_cost: totalCost }).eq('po_id', po.po_id).select('*, suppliers(name), stores(name), purchase_order_items(*, plu(name, plu_number))').single();
+        const { data: finalPo } = await supabaseAdmin.from('purchase_orders').update({ total_cost: totalCost }).eq('po_id', po.po_id).select(PO_SELECT).single();
         return res.json({ success: true, purchase_order: finalPo });
       }
       if (path[1] && path[2] === 'lock' && method === 'PUT') {
@@ -459,152 +463,6 @@ export default async function handler(req: any, res: any) {
     }
 
     // Purchase Orders: auto-suggest
-    if (path[0] === 'purchase-orders' && path[1] === 'suggestions' && method === 'POST') {
-      const { store_id } = body;
-      if (!store_id) return res.status(400).json({ error: 'store_id is required' });
-
-      const now = new Date();
-      const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
-      const eightWeeksAgo = new Date(now.getTime() - 56 * 24 * 60 * 60 * 1000).toISOString();
-
-      const { data: store } = await supabaseAdmin.from('stores').select('name').eq('store_id', store_id).single();
-      const storeName = store?.name || 'Unknown';
-
-      const { data: supplierProducts, error: spError } = await supabaseAdmin
-        .from('supplier_products')
-        .select('*, plu(plu_id, plu_number, name), suppliers!inner(supplier_id, name)')
-        .eq('is_preferred', true);
-
-      if (spError) return res.status(400).json({ error: spError.message });
-
-      if (!supplierProducts || supplierProducts.length === 0) {
-        return res.json({ suggestions: [] });
-      }
-
-      const salesMap = new Map<string, number>();
-      for (let from = 0; ; from += 1000) {
-        const { data: page, error: salesError } = await supabaseAdmin
-          .from('sale_items')
-          .select('plu_id, quantity, sales_transactions!sale_items_transaction_id_fkey!inner(store_id, created_at)')
-          .gte('sales_transactions.created_at', sevenDaysAgo)
-          .eq('sales_transactions.store_id', store_id)
-          .neq('sales_transactions.status', 'void')
-          .order('sale_item_id')
-          .range(from, from + 999);
-        if (salesError) return res.status(400).json({ error: salesError.message });
-        for (const si of page || []) salesMap.set(si.plu_id, (salesMap.get(si.plu_id) ?? 0) + Number(si.quantity));
-        if (!page || page.length < 1000) break;
-      }
-
-      // Business-date based (D6): prefer delivered_date, fall back to the
-      // received_at audit stamp for legacy rows.
-      const { data: receiptDataRaw } = await supabaseAdmin
-        .from('purchase_order_items')
-        .select('plu_id, quantity_received, purchase_orders!inner(store_id, delivered_date, received_at, status)')
-        .in('purchase_orders.status', ['received', 'partially_received'])
-        .eq('purchase_orders.store_id', store_id);
-      const eightWeeksAgoMs = new Date(eightWeeksAgo).getTime();
-      const receiptData = (receiptDataRaw || []).filter((ri: any) => {
-        const po = (ri as any).purchase_orders;
-        if (!po) return false;
-        if (po.delivered_date) return new Date(`${po.delivered_date}T00:00:00Z`).getTime() >= eightWeeksAgoMs;
-        return po.received_at ? new Date(po.received_at).getTime() >= eightWeeksAgoMs : false;
-      });
-
-      const receiptMap = new Map<string, { total: number; count: number }>();
-      if (receiptData) {
-        for (const ri of receiptData) {
-          const qty = Number(ri.quantity_received);
-          if (qty <= 0) continue;
-          const curr = receiptMap.get(ri.plu_id) ?? { total: 0, count: 0 };
-          curr.total += qty;
-          curr.count += 1;
-          receiptMap.set(ri.plu_id, curr);
-        }
-      }
-
-      // What is already on the shelf, and what is already coming
-      const stockMap = new Map<string, number>();
-      for (let from = 0; ; from += 1000) {
-        const { data: page, error } = await supabaseAdmin.from('inventory').select('plu_id, stock_quantity').eq('store_id', store_id).order('product_id').range(from, from + 999);
-        if (error) return res.status(400).json({ error: error.message });
-        for (const r of page || []) if (r.plu_id) stockMap.set(r.plu_id, (stockMap.get(r.plu_id) ?? 0) + Math.max(0, Number(r.stock_quantity) || 0));
-        if (!page || page.length < 1000) break;
-      }
-      // Drafts and unfinished orders from the last 4 weeks. Older ones are taken as never coming.
-      const onOrderMap = new Map<string, number>();
-      const openSince = new Date(now.getTime() - 28 * 24 * 60 * 60 * 1000).toISOString();
-      for (let from = 0; ; from += 1000) {
-        const { data: page, error } = await supabaseAdmin.from('purchase_order_items')
-          .select('po_item_id, plu_id, quantity_ordered, quantity_received, purchase_orders!inner(store_id, status, created_at)')
-          .eq('purchase_orders.store_id', store_id).in('purchase_orders.status', ['draft', 'ordered', 'partially_received'])
-          .gte('purchase_orders.created_at', openSince).order('po_item_id').range(from, from + 999);
-        if (error) return res.status(400).json({ error: error.message });
-        for (const r of page || []) onOrderMap.set(r.plu_id, (onOrderMap.get(r.plu_id) ?? 0) + Math.max(0, Number(r.quantity_ordered) - Number(r.quantity_received || 0)));
-        if (!page || page.length < 1000) break;
-      }
-
-      const supplierGroups = new Map<string, { supplier_id: string; supplier_name: string; items: any[]; total_cost: number }>();
-
-      for (const sp of supplierProducts) {
-        const plu = (sp as any).plu;
-        const supplier = (sp as any).suppliers;
-        if (!plu || !supplier) continue;
-
-        const totalSales7d = salesMap.get(sp.plu_id) ?? 0;
-        const avgDailySales = totalSales7d / 7;
-        const receiptAgg = receiptMap.get(sp.plu_id);
-        const avgReceipt8wk = receiptAgg ? receiptAgg.total / receiptAgg.count : 0;
-
-        let suggestedQty = 0;
-        if (avgDailySales > 0) {
-          suggestedQty = Math.max(avgReceipt8wk, Math.ceil(avgDailySales * sp.lead_time_days));
-        } else {
-          suggestedQty = Math.ceil(avgReceipt8wk);
-        }
-
-        // Order only what is missing from that level
-        const inStock = stockMap.get(sp.plu_id) ?? 0;
-        const onOrder = onOrderMap.get(sp.plu_id) ?? 0;
-        suggestedQty = Math.ceil(Math.round((suggestedQty - inStock - onOrder) * 1000) / 1000);
-        if (suggestedQty <= 0) continue;
-
-        const group = supplierGroups.get(supplier.supplier_id) ?? {
-          supplier_id: supplier.supplier_id,
-          supplier_name: supplier.name,
-          items: [] as any[],
-          total_cost: 0,
-        };
-
-        const cost = Number(sp.cost_price) * suggestedQty;
-        group.items.push({
-          plu_id: sp.plu_id,
-          plu_number: plu.plu_number,
-          plu_name: plu.name,
-          avg_receipt_8wk: Math.round(avgReceipt8wk * 100) / 100,
-          avg_daily_sales: Math.round(avgDailySales * 100) / 100,
-          lead_time_days: sp.lead_time_days,
-          in_stock: Math.round(inStock * 1000) / 1000,
-          on_order: Math.round(onOrder * 1000) / 1000,
-          supplier_sku: sp.supplier_sku ?? undefined,
-          suggested_qty: suggestedQty,
-        });
-        group.total_cost += cost;
-        supplierGroups.set(supplier.supplier_id, group);
-      }
-
-      const suggestions = Array.from(supplierGroups.values()).map((g) => ({
-        supplier_id: g.supplier_id,
-        supplier_name: g.supplier_name,
-        store_id,
-        store_name: storeName,
-        items: g.items,
-        total_suggested_cost: Math.round(g.total_cost * 100) / 100,
-      }));
-
-      return res.json({ suggestions });
-    }
-
     // Stores: public list for loyalty sign-up (no VAT numbers or internal fields)
     if (path[0] === 'stores' && method === 'GET') {
       const { data, error } = await getAdminClient(env, await publicSchema(env, req, body)).from('stores')

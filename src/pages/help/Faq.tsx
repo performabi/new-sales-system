@@ -144,17 +144,19 @@ const SECTIONS: Section[] = [
     articles: [
       {
         q: 'How do I create a purchase order?',
-        a: 'Go to Head Office → Purchase Orders → Create. Choose the store and supplier, expected delivery date, and line items with unit cost. You can also use "Suggestions" to auto-generate a draft based on the last 7 days of sales and average receipts over 8 weeks, less what you have in stock and on open orders from the last 4 weeks.',
+        a: 'Go to Head Office → Purchase Orders → Create. Choose the store and supplier, expected delivery date, and line items with unit cost. You can also use "Suggestions" to auto-generate a draft based on recent sales, how often each product is delivered, stock and open orders.',
       },
       {
         q: 'How are suggested order quantities worked out?',
-        a: 'For each product with a preferred supplier, the till takes the higher of two numbers: the average delivery over the last 8 weeks, and the average daily sales over the last 7 days multiplied by the supplier lead time. It then takes away what is in stock and what is already on order. Products already covered are left out.',
+        a: 'For each product: average daily sales over the last 4 weeks, multiplied by the days between its deliveries plus the supplier lead time, less what is in stock and already on order. The result is rounded up. Days between deliveries come from Goods In over the last 8 weeks; a product delivered fewer than twice is treated as weekly. No extra safety stock is added, so raise a quantity if you want a buffer.',
         steps: [
           'Set a preferred supplier, cost price and lead time in Setup, then Suppliers.',
           'Open Purchase Orders, choose the store and press Generate Suggestions.',
-          'Check the In Stock and On Order columns, and change any quantity you want.',
-          'Press Create Draft PO, check the draft, then lock it to make it an order.',
-          'Drafts and unfinished orders count as on order for 4 weeks. Keep stock figures accurate so the suggestions stay useful.',
+          'Qty Sold, In Stock, On Order and Lasts show why each product is there. The most urgent are first.',
+          'Change a quantity, press the cross to remove a line, or use Add a product.',
+          'Press Create Draft PO. Use View / Edit to change a draft line by line, then Finalize & Lock.',
+          'Qty Sold and stock are shown on screen only. They are never on the PDF or print.',
+          'Drafts and unfinished orders count as on order for 4 weeks. Keep stock figures and Goods In up to date so the suggestions stay right.',
         ],
       },
       {
