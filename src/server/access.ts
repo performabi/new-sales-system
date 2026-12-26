@@ -72,7 +72,7 @@ export async function authorizeTenant(env: AuthEnv, identity: Identity, schema: 
 
 // Method + path a till operator (role "user") may call. Everything else needs a manager.
 const STAFF: Array<[string, RegExp]> = [
-  ['POST', /^pos\/(open|login)$/], ['GET', /^plu$/], ['GET', /^plu\/ean\/[^/]+$/], ['GET', /^plu_categories$/], ['GET', /^item-sizing$/],
+  ['POST', /^pos\/(open|login)$/], ['GET', /^plu$/], ['GET', /^plu\/ean\/[^/]+$/], ['GET', /^plu_categories$/], ['GET', /^item-sizing$/], ['GET', /^settings\/labels$/],
   ['GET', /^settings\/(currency|devices|receipt|loyalty-cashback-percent|scale-label)$/],
   ['GET', /^checklists$/], ['GET', /^purchase-orders\/pending$/], ['POST', /^purchase-orders\/receive$/],
   ['GET', /^pos\/clock-status$/], ['POST', /^pos\/clock-in$/], ['PUT', /^pos\/clock-out$/],

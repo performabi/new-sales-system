@@ -22,7 +22,7 @@ interface Bundle {
   plu: any[]; categories: any[]; users: User[]; cards: any[];
   scheduled: Array<{ id: string; plu_id: string; payload: Record<string, unknown>; scheduled_at: string }>;
   devices: DeviceConfig; currency: any; cashback_percent: number;
-  label?: LabelFormat; update?: Release | null;
+  label?: LabelFormat; update?: Release | null; labels?: { design: unknown; products: Record<string, unknown> };
 }
 interface Device { token: string; device_id: string; name: string; server: string; owner: string }
 interface Sale { payload: any; receipt: any }
@@ -281,6 +281,7 @@ export class Engine {
       case 'POST sales/create': return this.sell(r.body, me);
       case 'GET sales': return this.listSales(r.query.date);
       case 'GET settings/scale-label': return b.label ?? { enabled: false };
+      case 'GET settings/labels': return { ...(b.labels ?? { design: null, products: {} }), store: b.store };
       case 'POST sales/void': case 'POST sales/refund': await this.sendFirst(); return this.pass(r, me);
       case 'GET cash-ups/now': case 'POST cash-ups/close': await this.sendFirst(); return this.pass(r, me);
       case 'POST cash-ups/movement': return this.pass(r, me);
@@ -378,7 +379,7 @@ export class Engine {
     const at = this.now().toISOString();
     const vat = round2(items.reduce((s: number, i: any) => s + (i.vat_class === 'standard' ? round2((i.total_price * 20) / 120) : 0), 0));
     const receipt = {
-      transaction_id: id, client_sale_id: id, store_id: b.store.store_id, staff_user_id: staff.user_id, created_at: at, status: 'completed',
+      transaction_id: id, client_sale_id: id, store_id: b.store.store_id, staff_user_id: staff.user_id, served_by: staff.full_name, created_at: at, status: 'completed',
       total_amount: total, discount_amount: 0, vat_total: vat, payment_method: body.payment_method, payment_note: body.payment_note || null,
       cash_given: cash, change_due: cash === null ? null : round2(cash - total), loyalty_card_id: body.loyalty_card_id || null, sale_items: items,
     };

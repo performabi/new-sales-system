@@ -1,5 +1,6 @@
 // src/pages/Inventory.tsx
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '../../store/appStore';
 import DataTable from '../../components/UI/DataTable';
 import { formatCurrency } from '../../lib/formatCurrency';
@@ -8,6 +9,7 @@ export default function Inventory() {
   const { inventory, inventoryLoading, fetchInventory, stores, fetchStores, pluCategories, fetchPluCategories } = useAppStore();
   const [storeFilter, setStoreFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
+  const navigate = useNavigate();
 
   useEffect(() => {
     fetchInventory();
@@ -47,6 +49,7 @@ export default function Inventory() {
     <div className="page-content">
       <div className="page-header">
         <h1>Global Inventory View</h1>
+        <button className="btn btn-ghost" disabled={!filtered.length} title="Price tickets for the products listed below" onClick={() => navigate('../shelf-labels', { relative: 'path', state: { pluIds: [...new Set(filtered.flatMap((i) => (i.plu_id ? [i.plu_id] : [])))], storeId: storeFilter } })}>Print Shelf Labels</button>
       </div>
 
       <div className="filter-bar" style={{ marginBottom: '20px' }}>

@@ -3,7 +3,10 @@ import { useAppStore } from '../../store/appStore';
 import { formatCurrency } from '../../lib/formatCurrency';
 import PinPrompt from '../../components/Pos/PinPrompt';
 import { deviceManager } from '../../devices/DeviceManager';
-import { buildReceiptLines, receiptNumber, type ReceiptStore } from '../../devices/escpos';
+import { buildReceiptLines, receiptNumber, withWeights, type ReceiptStore } from '../../devices/escpos';
+import { desktop } from '../../devices/desktop';
+import { printHtml } from '../../lib/printHtml';
+import { receiptPage } from '../../lib/tickets';
 import { localToday } from '../../lib/math';
 import { apiFetch } from '../../lib/api';
 import RefundModal from '../../components/Pos/RefundModal';
@@ -33,6 +36,13 @@ export default function PosTransactions() {
     }
   }, [storeId, dateFilter, fetchSaleTransactions]);
 
+  const lineFor = (tx: any, copy: boolean) => buildReceiptLines(withWeights(tx, useAppStore.getState().plusItems), receiptStore, '£', copy);
+  const reprint = async (tx: any) => {
+    if (deviceManager.canPrint) { const p = await deviceManager.print(lineFor(tx, true)); if (p) addToast('error', `Printer: ${p}`); return; }
+    if (desktop) return addToast('error', 'No receipt printer is set up. Open Devices to choose one.');
+    void printHtml(receiptPage(lineFor(tx, true), deviceManager.columns));
+  };
+
   const openRefund = async (code: string) => {
     try {
       const res = await apiFetch(`/api/sales/receipt/${encodeURIComponent(code)}?store_id=${encodeURIComponent(storeId || '')}`);
@@ -48,7 +58,7 @@ export default function PosTransactions() {
     addToast('success', `${formatCurrency(-Number(refund.total_amount))} refunded`);
     if (storeId) fetchSaleTransactions(storeId, dateFilter);
     if (refund.payment_method === 'cash') { const p = await deviceManager.openDrawer(); if (p) addToast('error', `Cash drawer: ${p}`); }
-    if (deviceManager.canPrint) { const p = await deviceManager.print(buildReceiptLines(refund, receiptStore)); if (p) addToast('error', `Printer: ${p}`); }
+    if (deviceManager.canPrint) { const p = await deviceManager.print(lineFor(refund, false)); if (p) addToast('error', `Printer: ${p}`); }
   };
 
   const handleVoid = async (txId: string, pin?: string) => {
@@ -156,12 +166,7 @@ export default function PosTransactions() {
 
       {selectedTx && (
         <div className="card" style={{ marginTop: '16px', padding: '16px' }}>
-          {deviceManager.canPrint && (
-            <button className="btn btn-ghost btn-sm" style={{ float: 'right' }} onClick={async () => {
-              const problem = await deviceManager.print(buildReceiptLines(selectedTx, receiptStore));
-              if (problem) addToast('error', `Printer: ${problem}`);
-            }}>Reprint</button>
-          )}
+          <button className="btn btn-ghost btn-sm" style={{ float: 'right' }} onClick={() => void reprint(selectedTx)}>Reprint</button>
           <h4 style={{ marginBottom: '12px' }}>
             Transaction Items · {new Date(selectedTx.created_at).toLocaleString('en-GB')}
           </h4>

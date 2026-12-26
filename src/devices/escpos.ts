@@ -52,6 +52,10 @@ export function buildReceipt(lines: ReceiptLine[], columns = 48): Uint8Array {
       }
       continue;
     }
+    if (l.type === 'barcode') { // the printer draws the 13-digit barcode itself, with the number under it
+      if (/^\d{13}$/.test(l.text ?? '')) out.push(0x1b, 0x61, 1, 0x1d, 0x68, 70, 0x1d, 0x77, 3, 0x1d, 0x48, 2, 0x1d, 0x6b, 67, 13, ...encode(l.text!), 0x0a);
+      continue;
+    }
     const centred = l.type === 'title' || l.type === 'center';
     out.push(0x1b, 0x61, centred ? 1 : 0, 0x1b, 0x45, l.type === 'title' || l.type === 'bold' ? 1 : 0, 0x1d, 0x21, l.type === 'title' ? 0x11 : 0);
     for (const row of layout(l, columns)) out.push(...encode(row), 0x0a);
@@ -65,10 +69,10 @@ export function drawerKickBytes(pin: 0 | 1 = 0): Uint8Array {
 }
 
 export interface ReceiptStore extends Partial<ReceiptDesign> { name?: string; address?: string; postcode?: string; vat_number?: string }
-export interface ReceiptItem { plu_name?: string; quantity?: number; unit_price?: number; total_price?: number; vat_class?: string; vat_amount?: number }
+export interface ReceiptItem { plu_id?: string | null; by_weight?: boolean; plu_name?: string; quantity?: number; unit_price?: number; total_price?: number; vat_class?: string; vat_amount?: number }
 export interface ReceiptTx {
   transaction_id?: string; client_sale_id?: string; created_at?: string; payment_method?: string; payment_note?: string | null;
-  total_amount?: number; discount_amount?: number; vat_total?: number | null; cash_given?: number | null; change_due?: number | null; status?: string; refund_of?: string | null;
+  served_by?: string | null; users?: { full_name?: string | null } | null; total_amount?: number; discount_amount?: number; vat_total?: number | null; cash_given?: number | null; change_due?: number | null; status?: string; refund_of?: string | null;
   sale_items?: ReceiptItem[];
 }
 
@@ -77,7 +81,7 @@ const METHOD: Record<string, string> = { cash: 'Cash', card: 'Card', contactless
 /** The same number on the receipt, the till and at head office, online or not. */
 export const receiptNumber = (tx: ReceiptTx) => String(tx.client_sale_id || tx.transaction_id || '').slice(0, 8).toUpperCase();
 
-export function buildReceiptLines(tx: ReceiptTx, store: ReceiptStore, symbol = '£'): ReceiptLine[] {
+export function buildReceiptLines(tx: ReceiptTx, store: ReceiptStore, symbol = '£', copy = false): ReceiptLine[] {
   const back = !!tx.refund_of; // refunds are stored as negative amounts and printed as positive ones
   const money = (n: unknown) => `${symbol}${(back ? Math.abs(Number(n ?? 0)) : Number(n ?? 0)).toFixed(2)}`;
   const at = tx.created_at ? new Date(tx.created_at) : new Date();
@@ -90,22 +94,31 @@ export function buildReceiptLines(tx: ReceiptTx, store: ReceiptStore, symbol = '
   lines.push(...own(store.header_text));
   lines.push({ type: 'center', text: `${at.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} ${at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` });
   lines.push({ type: 'center', text: `Receipt ${receiptNumber(tx)}` });
+  const served = tx.served_by || tx.users?.full_name;
+  if (store.show_server !== false && served) lines.push({ type: 'center', text: `Served by ${String(served).split(' ')[0]}` });
+  if (copy) lines.push({ type: 'bold', text: '** COPY **' });
   if (back) lines.push({ type: 'title', text: 'REFUND' });
   if (tx.status === 'void') lines.push({ type: 'title', text: 'VOID' });
   lines.push({ type: 'rule' });
-  for (const i of tx.sale_items || []) {
+  // Where a sale mixes VAT rates, the standard-rated items are marked
+  const items = tx.sale_items || [];
+  const mixed = items.some((i) => i.vat_class === 'standard') && items.some((i) => i.vat_class && i.vat_class !== 'standard');
+  const mark = (i: ReceiptItem) => (mixed && i.vat_class === 'standard' ? ' *' : '');
+  for (const i of items) {
     const qty = back ? Math.abs(Number(i.quantity ?? 0)) : Number(i.quantity ?? 0);
-    lines.push({ type: 'text', text: i.plu_name || 'Item', value: money(i.total_price ?? qty * Number(i.unit_price ?? 0)) });
-    if (!Number.isInteger(qty)) lines.push({ type: 'text', text: `  ${qty.toFixed(3)} kg @ ${money(i.unit_price)}/kg` });
+    lines.push({ type: 'text', text: `${i.plu_name || 'Item'}${mark(i)}`, value: money(i.total_price ?? qty * Number(i.unit_price ?? 0)) });
+    if (i.by_weight || !Number.isInteger(qty)) lines.push({ type: 'text', text: `  ${qty.toFixed(3)} kg @ ${money(i.unit_price)}/kg` });
     else if (qty !== 1) lines.push({ type: 'text', text: `  ${qty} @ ${money(i.unit_price)}` });
   }
   lines.push({ type: 'rule' });
+  if (store.show_items !== false && items.length) lines.push({ type: 'text', text: 'Items', value: String(items.length) });
   if (Number(tx.discount_amount) > 0) lines.push({ type: 'text', text: 'Cashback used', value: `-${money(tx.discount_amount)}` });
   lines.push({ type: 'bold', text: back ? 'REFUNDED' : 'TOTAL', value: money(tx.total_amount) });
   lines.push({ type: 'text', text: METHOD[tx.payment_method || ''] || 'Paid', value: money(tx.cash_given ?? tx.total_amount) });
   if (tx.cash_given != null) lines.push({ type: 'text', text: 'Change', value: money(tx.change_due) });
   if (back && Number(tx.discount_amount) < 0) lines.push({ type: 'text', text: 'Cashback returned to card', value: money(tx.discount_amount) });
   if (Number(tx.vat_total) !== 0 && tx.vat_total != null) lines.push({ type: 'text', text: 'Includes VAT at 20%', value: money(tx.vat_total) });
+  if (mixed) lines.push({ type: 'text', text: '* standard rate VAT' });
   if (back && tx.payment_note) lines.push({ type: 'text', text: `Reason: ${tx.payment_note}` });
   lines.push({ type: 'rule' });
   if (back) lines.push({ type: 'center', text: 'Please keep this receipt' });
@@ -114,6 +127,12 @@ export function buildReceiptLines(tx: ReceiptTx, store: ReceiptStore, symbol = '
   if (store.footer_image) lines.push({ type: 'image', image: store.footer_image });
   return lines;
 }
+
+/** Sale lines don't say how an item is sold, so take it from the product list: 2.000 kg is not "2 @". */
+export const withWeights = <T extends ReceiptTx>(tx: T, products: Array<{ plu_id: string; uses_scale?: boolean }>): T => {
+  const weighed = new Set(products.filter((p) => p.uses_scale).map((p) => p.plu_id));
+  return { ...tx, sale_items: tx.sale_items?.map((i) => ({ ...i, by_weight: !!i.plu_id && weighed.has(i.plu_id) })) };
+};
 
 /** The end-of-day slip: the same figures as the screen. */
 export function buildCashUpLines(c: any, store: ReceiptStore, symbol = '£'): ReceiptLine[] {

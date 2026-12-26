@@ -3,10 +3,14 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useAppStore } from '../../store/appStore';
 import { apiFetch } from '../../lib/api';
 import { deviceManager } from '../../devices/DeviceManager';
-import { buildReceiptLines, type ReceiptStore } from '../../devices/escpos';
+import { printHtml } from '../../lib/printHtml';
+import { packLines, packPage, receiptPage } from '../../lib/tickets';
+import { useLabels } from '../../components/Labels/useLabels';
+import { missingAllergens, NO_LABEL, scaleBarcode } from '../../lib/labelDesign';
+import { withWeights, type ReceiptTx, buildReceiptLines, type ReceiptStore } from '../../devices/escpos';
 import LoyaltyPrompt from '../../components/Pos/LoyaltyPrompt';
 import { desktop } from '../../devices/desktop';
-import { round2, round3, basketTotals } from '../../lib/math';
+import { round2, round3, basketTotals, qtyPriceTotal } from '../../lib/math';
 import { buildPosUrl } from '../../lib/posUrl';
 import { labelLine, readLabel, sameProductNumber, type LabelFormat } from '../../lib/scaleLabel';
 import { POS_NAV as NAV_ITEMS } from '../../lib/posNav';
@@ -62,6 +66,8 @@ export default function Till() {
   const [weightPlu, setWeightPlu] = useState<Plu | null>(null);
   const [labelFormat, setLabelFormat] = useState<LabelFormat | null>(null);
   const [showAllergens, setShowAllergens] = useState(false);
+  const { labels, reload: reloadLabels } = useLabels(storeId || '');
+  useEffect(() => { if (weightPlu) void reloadLabels(); }, [weightPlu, reloadLabels]);
 
   useEffect(() => {
     if (storeId) {
@@ -154,6 +160,32 @@ export default function Till() {
     setWeightPlu(null);
   };
 
+  const printLabel = async (kg: number): Promise<string | null> => {
+    if (!weightPlu) return null;
+    const price = getEffectivePrice(weightPlu);
+    const total = qtyPriceTotal(kg, price);
+    const details = labels.products[weightPlu.plu_id] ?? NO_LABEL;
+    const missing = details.ingredients ? missingAllergens(weightPlu.allergens, details.ingredients) : [];
+    if (missing.length) return `No label: the ingredients do not name ${missing.join(', ')}. Ask a manager to fix them in PLU, under Label.`;
+    const d = labels.design;
+    const pack = {
+      name: weightPlu.name, kg, price_per_kg: price, total, allergens: weightPlu.allergens || [], packed: new Date(), details, symbol,
+      store: receiptStore.name || storeName, address: [receiptStore.address, receiptStore.postcode].filter(Boolean).join(', '),
+      // Only when the till is set to read scale labels, or the barcode would not scan back
+      barcode: labelFormat?.enabled ? scaleBarcode(labelFormat, weightPlu.plu_number, total, kg) : null,
+    };
+    if (d.pack_printer === 'receipt') {
+      if (!deviceManager.canPrint) return 'No receipt printer is connected';
+      const problem = await deviceManager.print(packLines(pack));
+      if (problem) return `Printer: ${problem}`;
+    } else {
+      const problem = await printHtml(packPage(pack, d));
+      if (problem) return problem;
+    }
+    addToast('success', `Label printed: ${weightPlu.name}, ${kg.toFixed(3)} kg`);
+    return null;
+  };
+
   const addLabelled = (plu: Plu, line: { quantity: number; line_total?: number }) => {
     const price = getEffectivePrice(plu);
     addToBasket({ plu_id: plu.plu_id, name: plu.name, plu_number: plu.plu_number, unit_price: price, total_price: line.line_total ?? price * line.quantity, uses_scale: !!plu.uses_scale, quantity: line.quantity, line_total: line.line_total });
@@ -220,26 +252,31 @@ export default function Till() {
       return result.error;
     }
     setShowPayment(false);
-    setLastTransaction(result.transaction);
+    // The cashier's name and which lines were weighed, for the printed copy
+    const sold = withWeights(result.transaction as ReceiptTx, plusItems);
+    const receipt = { ...sold, served_by: tab.staffName };
+    setLastTransaction(receipt);
     setShowReceipt(true);
     useAppStore.getState().closeBasket(tab.tabId);
     if (method === 'cash') {
       const problem = await deviceManager.openDrawer();
       if (problem) addToast('error', `Cash drawer: ${problem}`);
     }
+    if (receiptStore.auto_print && deviceManager.canPrint) void printReceipt(receipt);
     return null;
   };
 
-  const handlePrint = async () => {
-    if (!lastTransaction) return;
+  const printReceipt = async (tx: ReceiptTx) => {
+    const lines = buildReceiptLines(tx, receiptStore, symbol);
     if (deviceManager.canPrint) {
-      const problem = await deviceManager.print(buildReceiptLines(lastTransaction, receiptStore, symbol));
+      const problem = await deviceManager.print(lines);
       if (problem) addToast('error', `Printer: ${problem}`);
       return;
     }
     if (desktop) { addToast('error', 'No receipt printer is set up. Open Devices to choose one.'); return; }
-    window.print(); // index.css prints only the receipt
+    void printHtml(receiptPage(lines, deviceManager.columns));
   };
+  const handlePrint = () => { if (lastTransaction) void printReceipt(lastTransaction); };
 
   const handleAddLoyalty = () => setShowLoyalty(true);
 
@@ -383,7 +420,7 @@ export default function Till() {
       )}
       {showAllergens && <AllergenLookup items={plusItems} onClose={() => setShowAllergens(false)} />}
       {weightPlu && (
-        <WeightModal plu={weightPlu} pricePerKg={getEffectivePrice(weightPlu)} currencySymbol={symbol} onConfirm={handleWeightConfirm} onCancel={() => setWeightPlu(null)} />
+        <WeightModal plu={weightPlu} pricePerKg={getEffectivePrice(weightPlu)} currencySymbol={symbol} onConfirm={handleWeightConfirm} onCancel={() => setWeightPlu(null)} onPrintLabel={printLabel} />
       )}
       {showReceipt && lastTransaction && (
         <ReceiptModal onClose={() => setShowReceipt(false)} onPrint={handlePrint} transaction={lastTransaction} currencySymbol={symbol} store={receiptStore} />

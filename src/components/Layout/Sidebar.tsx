@@ -40,6 +40,7 @@ const SECTIONS: Section[] = [
     icon: '🏭',
     items: [
       { path: '/app/plu',                     icon: '🏷️', label: 'PLU' },
+      { path: '/app/shelf-labels',              icon: '💷', label: 'Shelf Labels' },
       { path: '/app/inventory/purchase-orders', icon: '📝', label: 'Purchase Orders' },
       { path: '/app/inventory',               icon: '📦',  label: 'Inventory' },
       { path: '/app/inventory/batches',       icon: '🥩',  label: 'Batches' },

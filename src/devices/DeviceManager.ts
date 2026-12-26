@@ -86,7 +86,9 @@ class DeviceManager {
   get canPrint() { return !!this.config?.printer?.enabled && (!!desktop || this.state.printer.link === 'connected'); }
 
   /** Returns null when printed, otherwise the reason. */
-  print(lines: ReceiptLine[]) { return this.send(buildReceipt(lines, this.config?.printer?.config?.columns ?? 48)); }
+  /** Characters across the paper: 48 on 80 mm, 32 on 58 mm */
+  get columns() { return this.config?.printer?.config?.columns ?? 48; }
+  print(lines: ReceiptLine[]) { return this.send(buildReceipt(lines, this.columns)); }
 
   async openDrawer(): Promise<string | null> {
     if (!this.config?.drawer?.enabled) return null;

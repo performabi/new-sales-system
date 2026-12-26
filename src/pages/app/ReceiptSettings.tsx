@@ -3,9 +3,11 @@ import { apiFetch } from '../../lib/api';
 import { useAppStore } from '../../store/appStore';
 import ReceiptPaper from '../../components/Pos/ReceiptPaper';
 import { buildReceiptLines } from '../../devices/escpos';
+import { printHtml } from '../../lib/printHtml';
+import { receiptPage } from '../../lib/tickets';
 import { EMPTY_DESIGN, IMAGE_MAX_H, IMAGE_MAX_W, LINES_MAX, TEXT_MAX, toDots, type ReceiptDesign, type ReceiptImage } from '../../lib/receiptDesign';
 
-const SAMPLE = { transaction_id: 'a1b2c3d4', total_amount: 12.5, payment_method: 'cash', cash_given: 20, change_due: 7.5, sale_items: [{ plu_name: 'Pork sausages', quantity: 1, total_price: 4.5 }, { plu_name: 'Rump steak', quantity: 0.5, unit_price: 16, total_price: 8 }] };
+const SAMPLE = { transaction_id: 'a1b2c3d4', served_by: 'Sam', vat_total: 0, total_amount: 12.5, payment_method: 'cash', cash_given: 20, change_due: 7.5, sale_items: [{ plu_name: 'Pork sausages', quantity: 1, total_price: 4.5 }, { plu_name: 'Rump steak', quantity: 0.5, unit_price: 16, total_price: 8 }] };
 
 async function readPicture(file: File): Promise<ReceiptImage> {
   const bmp = await createImageBitmap(file);
@@ -29,6 +31,7 @@ export default function ReceiptSettings() {
   const [f, setF] = useState<ReceiptDesign | null>(null);
   const [allStores, setAllStores] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [columns, setColumns] = useState(48);
   useEffect(() => { void fetchStores(); }, [fetchStores]);
   const chosen = storeId || stores[0]?.store_id || '';
   useEffect(() => {
@@ -40,7 +43,7 @@ export default function ReceiptSettings() {
       if (stale) return;
       if (!r.ok) return addToast('error', j.error || 'The receipt could not be loaded');
       setStore(j);
-      setF({ header_text: j.header_text || '', footer_text: j.footer_text || '', header_image: j.header_image || null, footer_image: j.footer_image || null });
+      setF({ header_text: j.header_text || '', footer_text: j.footer_text || '', header_image: j.header_image || null, footer_image: j.footer_image || null, show_server: j.show_server !== false, show_items: j.show_items !== false, auto_print: j.auto_print === true });
     });
     return () => { stale = true; };
   }, [chosen, addToast]);
@@ -79,10 +82,16 @@ export default function ReceiptSettings() {
           <div className="card" style={{ flex: '1 1 340px', minWidth: 0, maxWidth: '520px', padding: '20px', display: 'grid', gap: '16px' }}>
             {part('Header', 'header_text', 'header_image', 'Family butchers since 1985')}
             {part('Footer', 'footer_text', 'footer_image', 'Thank you! See you soon.')}
+            {([['show_server', 'Print who served'], ['show_items', 'Print the number of items'], ['auto_print', 'Print every receipt automatically after payment']] as const).map(([key, label]) => (
+              <label key={key} style={{ display: 'flex', gap: '10px' }}><input type="checkbox" checked={f[key]} onChange={(e) => setF({ ...f, [key]: e.target.checked })} />{label}</label>
+            ))}
             <label style={{ display: 'flex', gap: '10px' }}><input type="checkbox" checked={allStores} onChange={(e) => setAllStores(e.target.checked)} />Use this for all stores</label>
             <button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save Receipt'}</button>
           </div>
-          <div><h3 style={{ marginBottom: '8px', textAlign: 'center' }}>Preview</h3><ReceiptPaper lines={buildReceiptLines(SAMPLE, { ...store, ...f })} /></div>
+          <div><h3 style={{ marginBottom: '8px', textAlign: 'center' }}>Preview</h3>
+            <select aria-label="Paper width" className="form-select" style={{ width: '100%', marginBottom: '8px' }} value={columns} onChange={(e) => setColumns(Number(e.target.value))}><option value={48}>80 mm paper</option><option value={32}>58 mm paper</option></select>
+            <ReceiptPaper columns={columns} lines={buildReceiptLines(SAMPLE, { ...store, ...f })} />
+            <button type="button" className="btn btn-ghost btn-sm" style={{ width: '100%', marginTop: '8px' }} onClick={() => void printHtml(receiptPage(buildReceiptLines(SAMPLE, { ...store, ...f }, '£', true), columns))}>Print a Sample</button></div>
         </div>
       )}
     </div>

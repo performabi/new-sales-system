@@ -87,7 +87,26 @@ const SECTIONS: Section[] = [
       },
       {
         q: 'How do I print a receipt?',
-        a: 'After a sale completes, the receipt window opens. "Print Receipt" sends the receipt to the configured ESC/POS printer when one is connected; in a browser without a connected printer, the normal print window opens.',
+        a: 'After a sale completes, the receipt window opens. "Print Receipt" sends the receipt to the configured ESC/POS printer when one is connected; in a browser without a connected printer, the normal print window opens. To print every receipt automatically, tick that option in Head Office under Setup, then Receipt. An earlier receipt can be printed again from Transactions with Reprint; it is marked COPY.',
+      },
+      {
+        q: 'How do I print a price label for a weighed pack?',
+        a: 'In the Weigh Item window, weigh the pack and press Print Label. The label shows the weight, price per kg, total, packed date, use-by date, ingredients, allergens and your store address. If scale label reading is switched on (Setup, then Scale Labels), it also has a barcode the till can scan at payment. The item is not added to the basket until it is scanned or you press Add to Basket.',
+        steps: [
+          'Once, at head office: open PLU, press Label beside the product and enter its ingredients, use-by days, storage and origin.',
+          'Include meat percentages where the product needs them, for example Pork (85%).',
+          'Allergens ticked on the product must be named in the ingredients, or the label will not print.',
+          'Choose a label printer or the receipt printer in Shelf Labels, under Scale price labels at the till.',
+        ],
+      },
+      {
+        q: 'How do I print shelf price labels?',
+        a: 'At head office open Shelf Labels, or press Print Shelf Labels on the PLU or Inventory screen to start with the products listed there. Choose the store (its own prices are used), tick the products, pick a size and banner, then press Print. Add your logo, header line, colour and small print under Your branding and press Save Design.',
+        steps: [
+          'In the print window set scale to 100%, not fit to page, and margins to none.',
+          'A4 sizes can be printed on plain paper or card and cut along the faint lines.',
+          'Print new labels after any price change.',
+        ],
       },
       {
         q: 'How do I refund a customer?',

@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import { getAdminClient, HttpError, isPosLoginThrottled, recordPosAttempt, requestIp, sha256, type AuthEnv } from './apiAuth.js';
 import { assertTenant, type Actor } from './access.js';
 import { tillRelease } from './platform.js';
-import { labelFormat, receiptDesign } from './shop.js';
+import { labelFormat, labelSettings, receiptDesign } from './shop.js';
 
 export const DEVICE_KINDS = ['scale', 'printer', 'drawer', 'scanner'] as const;
 type Kind = (typeof DEVICE_KINDS)[number];
@@ -142,7 +142,7 @@ async function bundle(env: AuthEnv, actor: Actor) {
   const storeId = actor.storeId!;
   await db.schema('public').rpc('apply_due_plu_changes', { p_schema: actor.schema });
   const tenant = await assertTenant(env, actor.schema);
-  const [store, plu, categories, users, settings, scheduled, cards, devices, label, update] = await Promise.all([
+  const [store, plu, categories, users, settings, scheduled, cards, devices, label, update, labels] = await Promise.all([
     db.from('stores').select('store_id, name, address, postcode, vat_number, store_number, is_active').eq('store_id', storeId).maybeSingle().then((r) => r.data),
     everything(db.from('plu').select('*').order('plu_number').order('plu_id')),
     everything(db.from('plu_categories').select('category_id, name').order('name').order('category_id')),
@@ -154,6 +154,7 @@ async function bundle(env: AuthEnv, actor: Actor) {
     readDeviceConfig(env, actor.schema, storeId),
     labelFormat(env, actor.schema),
     tillRelease(env),
+    labelSettings(env, actor.schema),
   ]);
   if (!store?.is_active) throw new HttpError(403, 'This store is closed');
   await getAdminClient(env, 'public').from('pos_devices').update({ last_seen_at: new Date().toISOString() }).eq('device_id', actor.deviceId!);
@@ -161,7 +162,7 @@ async function bundle(env: AuthEnv, actor: Actor) {
   return {
     fetched_at: new Date().toISOString(),
     tenant: { name: tenant.name, slug: tenant.slug, schema: actor.schema },
-    store: { ...store, ...(await receiptDesign(env, actor.schema, storeId)) }, plu, categories, users, scheduled, cards, devices, label, update,
+    store: { ...store, ...(await receiptDesign(env, actor.schema, storeId)) }, plu, categories, users, scheduled, cards, devices, label, update, labels,
     currency: setting('currency') || { symbol: '£', code: 'GBP', notes: [50, 20, 10, 5], coins: [2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01] },
     cashback_percent: setting('loyalty_cashback_percent')?.percent ?? 0,
   };

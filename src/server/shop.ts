@@ -5,6 +5,7 @@ import { checkPlanLimit } from './platform.js';
 import { ALLERGENS } from '../lib/allergens.js';
 import { DEFAULT_LABEL, labelFormatProblem } from '../lib/scaleLabel.js';
 import { cleanDesign, EMPTY_DESIGN, type ReceiptDesign } from '../lib/receiptDesign.js';
+import { cleanLabels, cleanProductLabel, DEFAULT_LABELS, type ProductLabel } from '../lib/labelDesign.js';
 
 const must = <T,>(r: { data: T; error: any }): T => { if (r.error) throw new HttpError(400, r.error.message); return r.data; };
 
@@ -27,6 +28,13 @@ export async function labelFormat(env: AuthEnv, schema: string) {
 export async function receiptDesign(env: AuthEnv, schema: string, storeId: string): Promise<ReceiptDesign> {
   const { data } = await getAdminClient(env, schema).from('system_settings').select('value').eq('key', `receipt:${storeId}`).maybeSingle();
   return { ...EMPTY_DESIGN, ...(data?.value || {}) };
+}
+
+/** Ticket design, and each product's pack-label details. Kept with the company's other settings. */
+export async function labelSettings(env: AuthEnv, schema: string) {
+  const { data } = await getAdminClient(env, schema).from('system_settings').select('key, value').in('key', ['label_design', 'label_products']);
+  const get = (k: string) => (data || []).find((s: any) => s.key === k)?.value;
+  return { design: { ...DEFAULT_LABELS, ...(get('label_design') || {}) }, products: (get('label_products') || {}) as Record<string, ProductLabel> };
 }
 
 export async function handleShop(env: AuthEnv, req: any, res: any, actor: Actor, path: string[], method: string, body: any): Promise<boolean> {
@@ -96,6 +104,27 @@ export async function handleShop(env: AuthEnv, req: any, res: any, actor: Actor,
       if (error) throw new HttpError(400, error.message);
       return done(data);
     }
+  }
+
+  // ---------------- shelf tickets and pack labels ----------------
+  if (route === 'settings/labels' && method === 'GET') {
+    const storeId = actor.storeId || String(req.query.store_id || '');
+    const store = /^[0-9a-f-]{36}$/i.test(storeId) ? (await db.from('stores').select('name, address, postcode').eq('store_id', storeId).maybeSingle()).data : null;
+    return done({ ...(await labelSettings(env, actor.schema)), store });
+  }
+  if (route === 'settings/labels' && method === 'PUT') {
+    const value = cleanLabels(body);
+    if ('error' in value) throw new HttpError(400, value.error);
+    must(await db.from('system_settings').upsert({ key: 'label_design', value, updated_at: new Date().toISOString() }, { onConflict: 'key' }));
+    return done(value);
+  }
+  if (route === 'settings/labels/product' && method === 'PUT') {
+    const plu = (await db.from('plu').select('plu_id').eq('plu_id', String(body.plu_id || '')).maybeSingle()).data as any;
+    if (!plu) throw new HttpError(404, 'Product not found');
+    const { products } = await labelSettings(env, actor.schema);
+    const value = cleanProductLabel(body);
+    must(await db.from('system_settings').upsert({ key: 'label_products', value: { ...products, [plu.plu_id]: value }, updated_at: new Date().toISOString() }, { onConflict: 'key' }));
+    return done(value);
   }
 
   // ---------------- receipt header and footer ----------------

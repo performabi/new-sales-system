@@ -887,12 +887,6 @@ a:hover { color: var(--primary-hover); }
 /* The main button stays in view when a keypad makes a window taller than the screen */
 .modal-actions { display: flex; gap: 10px; position: sticky; bottom: -32px; margin: 0 -4px -32px; padding: 8px 4px 16px; background: var(--bg-actions); }
 
-@media print {
-  @page { size: 80mm auto; margin: 0; }
-  body:has(#receipt-content) * { visibility: hidden; }
-  body:has(#receipt-content) #receipt-content, body:has(#receipt-content) #receipt-content * { visibility: visible; }
-  body:has(#receipt-content) #receipt-content { position: fixed; left: 0; top: 0; }
-}
 
 /* Dashboard panels sit side by side and stack on narrow screens */
 .panel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 20px; margin-bottom: 20px; }

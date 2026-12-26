@@ -38,7 +38,7 @@ export interface DeviceState {
 }
 
 export interface ReceiptLine {
-  type: 'title' | 'text' | 'center' | 'bold' | 'rule' | 'image';
+  type: 'title' | 'text' | 'center' | 'bold' | 'rule' | 'image' | 'barcode';
   image?: { w: number; h: number; bits: string; data: string };
   text?: string;
   value?: string;

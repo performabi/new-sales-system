@@ -1,4 +1,6 @@
 // src/pages/Plu.tsx
+import { useNavigate } from 'react-router-dom';
+import ProductLabelModal from '../../components/Labels/ProductLabelModal';
 import { useEffect, useState, useMemo } from 'react';
 import { useAppStore } from '../../store/appStore';
 import type { Plu, VatClass } from '../../types';
@@ -66,6 +68,8 @@ export default function PluPage() {
   // Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
+  const [labelling, setLabelling] = useState<Plu | null>(null);
+  const navigate = useNavigate();
   const [scheduling, setScheduling] = useState<Plu | null>(null);
   const [importing, setImporting] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -224,6 +228,7 @@ export default function PluPage() {
         <button className="btn btn-sm btn-ghost" onClick={(e) => { e.stopPropagation(); openEditModal(plu); }}>
           Edit
         </button>
+        <button className="btn btn-sm btn-ghost" title="Pack label: ingredients and use-by" onClick={(e) => { e.stopPropagation(); setLabelling(plu); }}>Label</button>
         <button className="btn btn-sm btn-ghost" onClick={(e) => { e.stopPropagation(); setScheduling(plu); }}>
           Schedule
         </button>
@@ -239,6 +244,7 @@ export default function PluPage() {
       <div className="page-header">
         <h1>PLU Registration &amp; Pricing</h1>
         <div style={{ display: 'flex', gap: '8px' }}>
+          <button className="btn btn-ghost" disabled={!filtered.length} onClick={() => navigate('../shelf-labels', { relative: 'path', state: { pluIds: filtered.map((p) => p.plu_id), storeId: selectedStore === 'head_office' ? '' : selectedStore } })}>Print Shelf Labels</button>
           <button className="btn btn-ghost" onClick={() => setImporting(true)}>Import from Spreadsheet</button>
           <button className="btn btn-primary" onClick={openCreateModal}>+ Add PLU</button>
         </div>
@@ -303,6 +309,7 @@ export default function PluPage() {
       )}
 
       {importing && <PluImport onClose={() => setImporting(false)} onDone={() => { fetchPlus(); fetchPluCategories(); }} />}
+      {labelling && <ProductLabelModal plu={labelling} onClose={() => setLabelling(null)} />}
       {scheduling && <PriceSchedule plu={scheduling} stores={stores} onClose={() => { setScheduling(null); fetchPlus(); }} />}
 
       {/* ── Add / Edit Modal ── */}

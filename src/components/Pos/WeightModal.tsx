@@ -12,12 +12,15 @@ interface WeightModalProps {
   currencySymbol: string;
   onConfirm: (kg: number) => void;
   onCancel: () => void;
+  /** Prints a price label for this weight. Returns what went wrong, if anything. */
+  onPrintLabel: (kg: number) => Promise<string | null>;
 }
 
 /** Mounted only while weighing, so nothing carries over from the last item. */
-export default function WeightModal({ plu, pricePerKg, currencySymbol, onConfirm, onCancel }: WeightModalProps) {
+export default function WeightModal({ plu, pricePerKg, currencySymbol, onConfirm, onCancel, onPrintLabel }: WeightModalProps) {
   const { scale } = useDevices();
   const [manual, setManual] = useState('');
+  const [problem, setProblem] = useState('');
   const scaleOn = !!deviceManager.getConfig()?.scale?.enabled;
   const [padOpen, setPadOpen] = useState(!scaleOn);
 
@@ -57,8 +60,10 @@ export default function WeightModal({ plu, pricePerKg, currencySymbol, onConfirm
         <div style={{ textAlign: 'center', marginBottom: '20px', fontSize: '1.6rem', fontWeight: 700, fontFamily: 'monospace' }}>
           {currencySymbol}{qtyPriceTotal(kg, pricePerKg).toFixed(2)}
         </div>
+        {problem && <p role="alert" style={{ color: '#ffc857', fontSize: '0.85rem', marginBottom: '12px' }}>{problem}</p>}
         <div className="modal-actions" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel</button>
+          <button type="button" className="btn btn-ghost" disabled={!canConfirm} title="For a pack wrapped now and paid for later" onClick={async () => setProblem((await onPrintLabel(kg)) || '')}>🏷️ Print Label</button>
           <button type="submit" className="btn btn-primary" disabled={!canConfirm}>Add to Basket</button>
         </div>
       </form>

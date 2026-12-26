@@ -1,6 +1,7 @@
 import Modal from '../UI/Modal';
 import ReceiptPaper from './ReceiptPaper';
 import { buildReceiptLines, type ReceiptStore } from '../../devices/escpos';
+import { deviceManager } from '../../devices/DeviceManager';
 
 interface ReceiptModalProps {
   onClose: () => void;
@@ -22,7 +23,7 @@ export default function ReceiptModal({ onClose, onPrint, transaction, currencySy
             Change {currencySymbol}{change.toFixed(2)}
           </div>
         )}
-        <ReceiptPaper id="receipt-content" lines={buildReceiptLines(transaction, store, currencySymbol)} />
+        <ReceiptPaper columns={deviceManager.columns} lines={buildReceiptLines(transaction, store, currencySymbol)} />
         <div style={{ display: 'flex', gap: '8px', marginTop: '16px' }}>
           <button className="btn btn-primary" style={{ flex: 1 }} onClick={onPrint}>🖨 Print Receipt</button>
           <button className="btn btn-ghost" style={{ flex: 1 }} onClick={onClose} autoFocus>Close</button>
