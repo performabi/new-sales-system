@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import Modal from '../UI/Modal';
+import PinPad from './PinPad';
 import { apiFetch } from '../../lib/api';
 import { formatCurrency } from '../../lib/formatCurrency';
 import { round3 } from '../../lib/math';
@@ -75,9 +76,9 @@ export default function RefundModal({ sale, storeId, onClose, onDone }: Props) {
           {METHODS.map(([v, label]) => <button key={v} type="button" aria-pressed={method === v} className={`btn ${method === v ? 'btn-primary' : 'btn-ghost'}`} style={{ flex: 1 }} onClick={() => setMethod(v)}>{label}</button>)}
         </div>
         {method === 'card' && <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Refund the card on the card machine first. Confirm here only when it says approved.</p>}
-        {needPin && <div><label className="form-label" htmlFor="refund-pin">Manager PIN</label><input id="refund-pin" className="form-input" type="password" inputMode="numeric" autoComplete="off" autoFocus maxLength={8} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} /></div>}
+        {needPin && <div role="group" aria-label="Manager PIN"><div className="form-label" style={{ textAlign: 'center' }}>Manager PIN</div><PinPad value={pin} onChange={(v) => { setPin(v); setError(null); }} /></div>}
         {error && <p role="alert" style={{ color: 'var(--error)' }}>{error}</p>}
-        <button className="btn btn-primary" style={{ padding: '14px' }} disabled={busy || !chosen.length || (needPin && pin.length < 6)}>{busy ? 'Saving…' : `Refund ${formatCurrency(estimate)}`}</button>
+        <button className="btn btn-primary" style={{ padding: '14px' }} disabled={busy || !chosen.length || (needPin && pin.length < 4)}>{busy ? 'Saving…' : `Refund ${formatCurrency(estimate)}`}</button>
       </form>
     </Modal>
   );

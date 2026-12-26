@@ -478,19 +478,19 @@ export default async function handler(req: any, res: any) {
         return res.json({ suggestions: [] });
       }
 
-      const { data: salesData } = await supabaseAdmin
-        .from('sale_items')
-        .select('plu_id, quantity, sales_transactions!inner(store_id, created_at)')
-        .gte('sales_transactions.created_at', sevenDaysAgo)
-        .eq('sales_transactions.store_id', store_id)
-        .neq('sales_transactions.status', 'void');
-
       const salesMap = new Map<string, number>();
-      if (salesData) {
-        for (const si of salesData) {
-          const curr = salesMap.get(si.plu_id) ?? 0;
-          salesMap.set(si.plu_id, curr + Number(si.quantity));
-        }
+      for (let from = 0; ; from += 1000) {
+        const { data: page, error: salesError } = await supabaseAdmin
+          .from('sale_items')
+          .select('plu_id, quantity, sales_transactions!sale_items_transaction_id_fkey!inner(store_id, created_at)')
+          .gte('sales_transactions.created_at', sevenDaysAgo)
+          .eq('sales_transactions.store_id', store_id)
+          .neq('sales_transactions.status', 'void')
+          .order('sale_item_id')
+          .range(from, from + 999);
+        if (salesError) return res.status(400).json({ error: salesError.message });
+        for (const si of page || []) salesMap.set(si.plu_id, (salesMap.get(si.plu_id) ?? 0) + Number(si.quantity));
+        if (!page || page.length < 1000) break;
       }
 
       // Business-date based (D6): prefer delivered_date, fall back to the
