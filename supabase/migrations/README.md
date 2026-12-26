@@ -102,4 +102,5 @@ To reset the entire database:
 -- 2. Re-run 000, 001, 002 in order
 ```
 
-Latest: `013_support_refunds_cashup.sql`, run after `012_security_sales_tills.sql`. If 012 is run again, run 013 again after it.
+Latest: `013_support_refunds_cashup.sql`, run after `012_security_sales_tills.sql`, then `014_user_access.sql`.
+If 012 is run again, run 013 and 014 again after it.

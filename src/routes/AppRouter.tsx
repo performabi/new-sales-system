@@ -56,6 +56,8 @@ const Batches = page(() => import('../pages/app/Batches'));
 const ScaleLabels = page(() => import('../pages/app/ScaleLabels'));
 const Reporting = page(() => import('../pages/app/Reporting'));
 const PosDashboard = page(() => import('../pages/pos/Dashboard'));
+const Start = page(() => import('../pages/Start'));
+const OpenTill = page(() => import('../pages/OpenTill'));
 const PosEntry = page(() => import('../pages/pos/PosEntry'));
 const PosCashUp = page(() => import('../pages/pos/CashUp'));
 const PosClock = page(() => import('../pages/pos/Clock'));
@@ -154,7 +156,7 @@ function TenantPortal() {
   if (superUser && !support) return <Navigate to="/admin/dashboard" replace />;
   if (change) return <LoadingSpinner />;
   if (!open) return <Navigate to="/" replace />;
-  if (profile?.role === 'user') return <Navigate to="/pos/access" replace />;
+  if (profile?.role === 'user') return <Navigate to="/open-till" replace />;
   if (open !== slug) return <Navigate to={`/app/${open}${location.pathname.replace(`/app/${slug}`, '') || '/dashboard'}`} replace />;
   // A new key per company, so nothing loaded for one is ever shown for another
   return <AppLayout key={open} />;
@@ -198,6 +200,9 @@ export default function AppRouter() {
             </ProtectedRoute>
           }
         />
+        <Route path="/start" element={<ProtectedRoute><Start /></ProtectedRoute>} />
+        {/* Not behind ProtectedRoute: a till already open has no head office sign-in */}
+        <Route path="/open-till" element={<OpenTill />} />
         <Route
           path="/help"
           element={
@@ -279,8 +284,9 @@ export default function AppRouter() {
           }
         />
 
-        <Route path="/pos/access" element={<PosEntry />} />
-        <Route path="/pos/select-store" element={<PosEntry />} />
+        {/* The installed till asks for a PIN. A browser asks for an email sign-in first. */}
+        <Route path="/pos/access" element={desktop ? <PosEntry /> : <Navigate to="/open-till" replace />} />
+        <Route path="/pos/select-store" element={desktop ? <PosEntry /> : <Navigate to="/open-till" replace />} />
         <Route path="/loyalty/register" element={<LoyaltyRegister />} />
         <Route path="/loyalty/:slug/register" element={<LoyaltyRegisterWithSlug />} />
 

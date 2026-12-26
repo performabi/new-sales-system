@@ -3,10 +3,9 @@ import { Outlet, useNavigate, useLocation, useParams } from 'react-router-dom';
 import ToastContainer from '../UI/ToastContainer';
 import { useThemeStore } from '../../store/themeStore';
 import { useAuthStore } from '../../store/authStore';
-import { buildPosUrl, clearPosSession, slugify } from '../../lib/posUrl';
+import { buildPosUrl, slugify } from '../../lib/posUrl';
 import TillStatusBar from '../Pos/TillStatusBar';
 import { POS_NAV as NAV_ITEMS } from '../../lib/posNav';
-import { desktop } from '../../devices/desktop';
 import './TerminalLayout.css';
 
 function getPosStoreId() {
@@ -134,16 +133,6 @@ export default function TerminalLayout() {
           {slug && <span style={{ marginLeft: '8px', fontSize: '0.7rem', opacity: 0.7 }}>{slug} · {storeRefDisplay}</span>}
         </div>
         <div className="terminal-header-right">
-          {!desktop && <button
-            className="btn btn-ghost"
-            style={{ fontSize: '0.75rem', padding: '4px 10px' }}
-            onClick={() => {
-              clearPosSession();
-              navigate('/pos/select-store', { replace: true });
-            }}
-          >
-            Change Store
-          </button>}
         </div>
       </header>
 

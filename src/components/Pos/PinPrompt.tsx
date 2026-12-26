@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import Modal from '../UI/Modal';
-import { useAuthStore } from '../../store/authStore';
+import { apiFetch } from '../../lib/api';
 
 interface PinResult {
   user_id: string;
@@ -25,12 +25,10 @@ export default function PinPrompt({ isOpen, onClose, onSuccess, title }: PinProm
     setSubmitting(true);
     setError('');
     try {
-      const state = useAuthStore.getState();
-      const tenantSchema = sessionStorage.getItem('pos_tenant_schema') || state.activeTenantSchema;
-      const res = await fetch('/api/pos/login', {
+      const res = await apiFetch('/api/pos/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin, tenant_schema: tenantSchema, verify_only: true }),
+        body: JSON.stringify({ pin }),
       });
       const data = await res.json();
       if (!res.ok) {

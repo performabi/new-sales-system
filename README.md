@@ -30,6 +30,7 @@ Go live
 
 1. In the Supabase SQL editor, run `supabase/migrations/013_support_refunds_cashup.sql` (after 012). It is safe to run
    twice. If you ever run 012 again, run 013 again straight after it.
+   Then run `014_user_access.sql`. It adds the `user_access` table, which Forgot Password checks.
 2. Push to `main`. Do this straight after step 1: the new code needs the migration.
 3. On Vercel, set `APP_URL` to the live address, for example `https://sales.example.co.uk`. Links in emails use it.
 4. In Supabase, Authentication:
@@ -49,7 +50,8 @@ a day. All errors are listed in Admin, Health either way.
 Forgotten passwords
 -------------------
 
-- An email is sent only to a login that is an active user of an active company, or an active platform team member.
+- An email is sent only to a login with a `can_sign_in` row in the `user_access` table: an active user of an active
+  company, or an active platform team member. The database keeps that table up to date; do not edit it by hand.
 - The page gives the same answer, in about the same time, for every email. Nobody can use it to find out who is registered.
 - At most 3 emails per person and 10 requests per connection in 15 minutes.
 - The link works once. Until a new password is chosen it opens nothing else, and choosing one signs out every device.
@@ -80,6 +82,16 @@ does not match the checksum. Version 1.0.0 cannot update itself, so install 1.1.
 
 Code signing (stops the Windows warning): buy a certificate, set `CSC_LINK` and `CSC_KEY_PASSWORD`, then build. Never
 commit the certificate.
+
+Signing in
+----------
+
+- One sign-in page, with email and password. The platform team goes to Admin. Managers choose Head Office or Till.
+  Staff go straight to the till for their store.
+- Opening a till in a browser signs that computer out of head office. The till has staff rights only; voids,
+  refunds and cash movements ask for a manager's PIN. It stays open for 16 hours or until Logout.
+- A PIN only says who is serving, inside a company and store already known. PINs are unique within a company.
+- The installed Windows till is set up once with a code from head office, then staff only type a PIN, also offline.
 
 Set up a shop:
 

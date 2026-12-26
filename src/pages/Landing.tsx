@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import AuthCard from '../components/Auth/AuthCard';
+import { getPosStoreId } from '../lib/posUrl';
 import { homeFor, useAuthStore } from '../store/authStore';
 
 /** Head office sign-in, and asking for a new password. */
@@ -47,7 +48,7 @@ export default function Landing() {
     </AuthCard>
   );
   return (
-    <AuthCard icon="🏢" title="Performa Sales System" text="Sign in to head office">
+    <AuthCard icon="🏢" title="Performa Sales System" text="Sign in to head office or your till">
       <form onSubmit={(e) => run(e, () => auth.signIn(email.trim(), password))}>
         {emailField}
         <div className="form-group" style={{ marginBottom: '8px' }}><label className="form-label" htmlFor="password">Password</label>
@@ -56,7 +57,7 @@ export default function Landing() {
         {problem}
         <button type="submit" className="btn btn-primary" style={{ width: '100%', padding: '12px' }} disabled={busy}>{busy ? 'Signing in…' : 'Sign In'}</button>
       </form>
-      <a href="/pos/access" style={{ display: 'block', textAlign: 'center', marginTop: '20px', fontSize: '0.9rem', color: 'var(--primary)' }}>Open the till with a PIN</a>
+      {getPosStoreId() && <a href="/open-till" style={{ display: 'block', textAlign: 'center', marginTop: '20px', fontSize: '0.9rem', color: 'var(--primary)' }}>Back to the till</a>}
     </AuthCard>
   );
 }

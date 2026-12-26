@@ -22,15 +22,15 @@ const SECTIONS: Section[] = [
     articles: [
       {
         q: 'How do I log in to the POS terminal?',
-        a: 'On the terminal screen tap /pos/access (or /pos/select-store) and enter your 4–8 digit PIN on the keypad. If you are a standard staff member with an assigned store, the terminal opens that store straight away. If you are an admin or super-admin, you will be asked to pick a tenant and then a store before the dashboard loads.',
+        a: 'In a browser, sign in with your email and password. Staff go straight to the till for their own store. Managers choose Head Office or Till, and then the store. Opening a till signs that computer out of head office. On the installed Windows till, just type your PIN. On either one the till then asks for a PIN to say who is serving.',
       },
       {
         q: 'My PIN was rejected. What should I do?',
-        a: 'Check you are typing the exact PIN set for your user account in Head Office (Setup → Users). PINs are unique per tenant. After too many wrong PINs the till stops accepting them for a while to prevent guessing. Wait for the time shown, then try again.',
+        a: 'Check you are typing the exact PIN set for your user account in Head Office (Setup → Users). PINs are unique within your company, and another company using the same digits makes no difference. After too many wrong PINs the till stops accepting them for a while to prevent guessing. Wait for the time shown, then try again.',
       },
       {
         q: 'How do I change my PIN?',
-        a: 'A tenant admin can update a user PIN from Head Office (Setup → Users → edit the user). Platform admins can change their own PIN from /admin/settings. PINs are stored salted and hashed; they are never shown in plain text.',
+        a: 'A tenant admin can update a user PIN from Head Office (Setup → Users → edit the user). PINs are stored salted and hashed; they are never shown in plain text.',
       },
       {
         q: 'How do I reset a forgotten password?',
@@ -165,7 +165,7 @@ const SECTIONS: Section[] = [
       },
       {
         q: 'How do I create a store or user?',
-        a: 'Stores: Head Office → Stores. Users: Head Office → Users, where you can invite staff by email and set their role (admin or user), PIN, and assigned store. Admins have no fixed store and can open any store with their PIN.',
+        a: 'Stores: Head Office → Stores. Users: Head Office → Users, where you can invite staff by email and set their role (admin or user), PIN, and assigned store. Admins have no fixed store and can open a till for any store after signing in.',
       },
       {
         q: 'How do suppliers and categories fit together?',
@@ -389,7 +389,7 @@ const SECTIONS: Section[] = [
       },
       {
         q: 'How do I manage the platform team?',
-        a: 'Admin → Team (Super Users) invites staff as super_admin or support. Super-admins can provision tenants and manage plans; support staff get access to the admin area with more limited powers. Each team member sets their own PIN in Admin → Settings.',
+        a: 'Admin → Team (Super Users) invites staff as super_admin or support. Super-admins can provision tenants and manage plans; support staff get access to the admin area with more limited powers. The platform team does not use tills; to help a company, use support access.',
       },
     ],
   },

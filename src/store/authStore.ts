@@ -211,7 +211,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 /** Where someone belongs after signing in. */
 export function homeFor(s: Pick<AuthState, 'userType' | 'companies' | 'activeTenantSchema' | 'profile'>): string | null {
   if (s.userType === 'super_admin' || s.userType === 'support') return '/admin/dashboard';
-  if (s.userType === 'tenant_user') return '/pos/access'; // tills open with a PIN
-  if (s.userType === 'tenant_admin') { const c = s.companies.find((x) => x.schema_name === s.activeTenantSchema); return c ? `/app/${c.slug}/dashboard` : null; }
+  if (s.userType === 'tenant_user') return '/open-till';
+  if (s.userType === 'tenant_admin') { const c = s.companies.find((x) => x.schema_name === s.activeTenantSchema); return c ? '/start' : null; }
   return s.companies.length > 1 ? '/tenant-select' : null;
 }

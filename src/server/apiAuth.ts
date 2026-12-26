@@ -91,7 +91,7 @@ export interface PosTokenPayload {
 }
 
 export function signPosToken(env: AuthEnv, payload: Omit<PosTokenPayload, 'v' | 'exp'>): string {
-  const body: PosTokenPayload = { v: 1, exp: Math.floor(Date.now() / 1000) + 12 * 60 * 60, ...payload };
+  const body: PosTokenPayload = { v: 1, exp: Math.floor(Date.now() / 1000) + 16 * 60 * 60, ...payload };
   const data = base64url(JSON.stringify(body));
   const sig = crypto.createHmac('sha256', posSecret(env)).update(data).digest('hex');
   return `${data}.${sig}`;
@@ -175,8 +175,6 @@ export async function platformRole(env: AuthEnv, userId: string): Promise<Platfo
 // ---------------- Public path allowlist ----------------
 
 export function isPublicPath(method: string, path: string): boolean {
-  if (path === 'pos/login') return true;
-  if (path === 'pos/pin-login') return true;
   if (path === 'app/tenant-info') return true;
   if (path === 'loyalty-cards/create') return true;
   if (path === 'tills/activate' && method === 'POST') return true; // one-time pairing code

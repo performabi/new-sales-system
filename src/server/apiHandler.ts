@@ -1,10 +1,10 @@
 // The whole server API. Vercel (api/*) and the dev server (vite) both run this file.
 import crypto from 'crypto';
 import {
-  resolveIdentity, isPublicPath, platformRole, defaultSchemaFor, getAdminClient, hashPin, verifyPin, signPosToken,
-  isPosLoginThrottled, pinThrottleKey, recordPosAttempt, requestIp, HttpError, type AuthEnv, type Identity,
+  resolveIdentity, isPublicPath, platformRole, defaultSchemaFor, getAdminClient, signPosToken,
+  isPosLoginThrottled, recordPosAttempt, requestIp, HttpError, type AuthEnv, type Identity,
 } from './apiAuth.js';
-import { authorizeTenant, assertTenant, routeAllowed, scopeStore, staffByPin, isManager, pinError, MANAGER_PIN_MIN, type Actor } from './access.js';
+import { authorizeTenant, assertTenant, routeAllowed, scopeStore, staffByPin, isManager, type Actor } from './access.js';
 import { handleUsers } from './users.js';
 import { handleTills, activateTill, deviceProfiles, saveDeviceProfile, readDeviceConfig, saveDeviceConfig } from './tills.js';
 import { changeOwnPassword, findLogin, forgotPassword, myAccess, passwordWasChanged, siteUrl } from './account.js';
@@ -119,21 +119,15 @@ export default async function handler(req: any, res: any) {
 
       if (path[0] === 'admin') {
         schema = 'public';
-        // A manager choosing a store at a terminal may list stores (and, for the platform team, companies)
-        const p = identity.kind === 'pos' ? identity.payload : null;
-        const picking = p && method === 'GET' && p.store_id === 'pending' &&
-          ((p.role === 'super_admin' && (route === 'admin/tenants' || route === 'admin/stores')) || (p.role !== 'super_admin' && isManager(p.role) && route === 'admin/stores'));
-        if (!picking) {
-          const role = identity.kind === 'jwt' ? await platformRole(env, identity.user.id) : null;
-          if (!role) return res.status(403).json({ error: 'Super admin session required' });
-          const supportMay = method === 'GET' || route.startsWith('admin/settings/') || route.endsWith('/main-user/resend-invite');
-          const supportAccess = route === 'admin/support/start' || route === 'admin/support/end';
-          if (role === 'support' && !supportMay && !supportAccess) return res.status(403).json({ error: 'Only super admins can do this' });
-          const { data: su } = await getAdminClient(env, 'public').from('super_users').select('full_name').eq('super_user_id', (identity as any).user.id).maybeSingle();
-          admin = { id: (identity as any).user.id, name: su?.full_name || 'Performa BI', role: role as Admin['role'] };
-          if (await handlePlatform(env, req, res, admin, path, method, body)) return;
-        }
-      } else if (route !== 'pos/admin-finalize') {
+        const role = identity.kind === 'jwt' ? await platformRole(env, identity.user.id) : null;
+        if (!role) return res.status(403).json({ error: 'Super admin session required' });
+        const supportMay = method === 'GET' || route.startsWith('admin/settings/') || route.endsWith('/main-user/resend-invite');
+        const supportAccess = route === 'admin/support/start' || route === 'admin/support/end';
+        if (role === 'support' && !supportMay && !supportAccess) return res.status(403).json({ error: 'Only super admins can do this' });
+        const { data: su } = await getAdminClient(env, 'public').from('super_users').select('full_name').eq('super_user_id', (identity as any).user.id).maybeSingle();
+        admin = { id: (identity as any).user.id, name: su?.full_name || 'Performa BI', role: role as Admin['role'] };
+        if (await handlePlatform(env, req, res, admin, path, method, body)) return;
+      } else {
         schema = String(req.query.tenant_schema || body.tenant_schema || '') || defaultSchemaFor(identity) || '';
         if (!schema) return res.status(400).json({ error: 'tenant_schema is required' });
         actor = await authorizeTenant(env, identity, schema, req.headers['x-staff-id']);
@@ -589,102 +583,25 @@ export default async function handler(req: any, res: any) {
       return res.json(data);
     }
 
-    // POS: check a PIN inside a known company (opening a basket, clock, goods in)
-    if (path[0] === 'pos' && path[1] === 'login' && method === 'POST') {
-      const wanted = String(req.query.tenant_schema || body.tenant_schema || '');
-      if (!wanted) return res.status(400).json({ error: 'tenant_schema is required' });
-      await assertTenant(env, wanted);
-      const u = await staffByPin(env, req, wanted, body.pin);
-      const { data: store } = u.assigned_store_id
-        ? await getAdminClient(env, wanted).from('stores').select('name').eq('store_id', u.assigned_store_id).maybeSingle()
-        : { data: null };
-      const user = { user_id: u.user_id, full_name: u.full_name, role: u.role, assigned_store_id: u.assigned_store_id, assigned_store_name: store?.name || null };
-      if (body.verify_only) return res.json({ user });
-      return res.json({ user, pos_token: signPosToken(env, { uid: u.user_id, schema: wanted, store_id: u.assigned_store_id || undefined, role: u.role }), expires_in: 43200 });
-    }
-
-    // POS: PIN entry in a browser. Staff open their own store, managers choose one.
-    if (path[0] === 'pos' && path[1] === 'pin-login' && method === 'POST') {
-      const pin = String(body.pin || '');
-      if (!/^\d{4,8}$/.test(pin)) return res.status(400).json({ error: 'PIN must be 4-8 digits' });
-      const ip = requestIp(req);
-      const key = pinThrottleKey(undefined, ip);
-      if ((await isPosLoginThrottled(env, key)) || (await isPosLoginThrottled(env, 'pin:everywhere', 300))) {
-        return res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
-      }
-      const pub = getAdminClient(env, 'public');
-      const failed = async (status: number, error: string, extra = {}) => {
-        await recordPosAttempt(env, key, false, ip);
-        await recordPosAttempt(env, 'pin:everywhere', false, ip);
-        return res.status(status).json({ error, ...extra });
-      };
-
-      // Platform team: only with a PIN long enough to resist guessing
-      if (pin.length >= MANAGER_PIN_MIN) {
-        const { data: team } = await pub.from('super_users').select('super_user_id, full_name, pin_hash').eq('is_active', true).eq('role', 'super_admin');
-        const su = (team || []).find((u: any) => verifyPin(pin, u.pin_hash).ok);
-        if (su) {
-          await recordPosAttempt(env, key, true, ip);
-          return res.json({
-            kind: 'admin',
-            pending_token: signPosToken(env, { uid: su.super_user_id, schema: 'public', store_id: 'pending', role: 'super_admin' }),
-            user: { user_id: su.super_user_id, full_name: su.full_name, role: 'super_admin' },
-          });
-        }
-      }
-
-      // PINs are only unique inside a company, so two companies can share one.
-      // Never guess which was meant.
-      const slug = String(body.tenant_slug || '').trim().toLowerCase();
-      let q = pub.from('tenants').select('schema_name, slug, name').eq('is_active', true);
-      if (slug) q = q.eq('slug', slug);
-      const { data: tenants } = await q;
-      const matches: any[] = [];
-      const staff = await Promise.all((tenants || []).map((t: any) => getAdminClient(env, t.schema_name).from('users')
-        .select('user_id, username, full_name, role, pin_hash, assigned_store_id, stores!assigned_store_id(name, store_number)').eq('is_active', true).then((x) => ({ t, users: x.data }))));
-      for (const { t, users } of staff) {
-        const u = (users || []).find((x: any) => verifyPin(pin, x.pin_hash).ok);
-        if (u) matches.push({ t, u });
-      }
-      if (matches.length === 0) return await failed(401, 'Invalid PIN');
-      if (matches.length > 1) return await failed(409, 'Enter your company code as well as your PIN', { need_company: true });
-      const { t, u } = matches[0];
-      const { data: login } = await pub.auth.admin.getUserById(u.user_id);
-      if (login?.user && !(login.user as any).confirmed_at) return await failed(401, 'Please verify your email before using the terminal');
-      await recordPosAttempt(env, key, true, ip);
-
-      if (isManager(u.role)) {
-        return res.json({
-          kind: 'admin', tenant_schema: t.schema_name, tenant_slug: t.slug, tenant_name: t.name,
-          pending_token: signPosToken(env, { uid: u.user_id, schema: t.schema_name, store_id: 'pending', role: u.role }),
-          user: { user_id: u.user_id, full_name: u.full_name, role: u.role },
-        });
-      }
-      if (!u.assigned_store_id) return res.status(403).json({ error: 'You have no assigned store — ask an admin to assign one.' });
+    // Till: opened in a browser by someone signed in with their email. Staff get their own
+    // store; a manager chooses one. The till that results has staff rights only, whoever opened it.
+    if (route === 'pos/open' && method === 'POST') {
+      if (actor!.via !== 'jwt' || actor!.support) return res.status(403).json({ error: actor!.support ? 'Tills cannot be opened through support access' : 'Sign in with your email to open a till' });
+      const storeId = scopeStore(actor!, body.store_id);
+      if (!storeId || !/^[0-9a-f-]{36}$/i.test(storeId)) return res.status(400).json({ error: actor!.storeId ? 'You have no store yet. Ask your manager to give you one.' : 'Choose a store' });
+      const { data: store } = await supabaseAdmin.from('stores').select('store_id, name, store_number').eq('store_id', storeId).eq('is_active', true).maybeSingle();
+      if (!store) return res.status(400).json({ error: 'That store is not open. Ask your manager.' });
+      const company = await assertTenant(env, schema);
       return res.json({
-        kind: 'user', tenant_slug: t.slug, tenant_schema: t.schema_name, store_number: u.stores?.store_number || null,
-        user: { user_id: u.user_id, username: u.username, full_name: u.full_name, role: u.role, assigned_store_id: u.assigned_store_id, assigned_store_name: u.stores?.name || null },
-        pos_token: signPosToken(env, { uid: u.user_id, schema: t.schema_name, store_id: u.assigned_store_id, role: u.role }),
-        expires_in: 43200,
+        store, tenant: { slug: company.slug, schema }, user: { user_id: actor!.uid, full_name: actor!.name },
+        pos_token: signPosToken(env, { uid: actor!.uid!, schema, store_id: store.store_id, role: 'user' }),
       });
     }
 
-    // POS: a manager picks the store (pending token -> full token)
-    if (path[0] === 'pos' && path[1] === 'admin-finalize' && method === 'POST') {
-      const { tenant_schema, store_id } = body;
-      if (!tenant_schema || !store_id) return res.status(400).json({ error: 'tenant_schema and store_id required' });
-      if (!identity || identity.kind !== 'pos' || identity.payload.store_id !== 'pending' || !isManager(identity.payload.role)) {
-        return res.status(403).json({ error: 'Verify your PIN first' });
-      }
-      if (identity.payload.role !== 'super_admin' && identity.payload.schema !== tenant_schema) return res.status(403).json({ error: 'Not a member of this tenant' });
-      await assertTenant(env, tenant_schema);
-      const { data: store } = await getAdminClient(env, tenant_schema).from('stores').select('store_id, name').eq('store_id', store_id).maybeSingle();
-      if (!store) return res.status(400).json({ error: 'Store not found in this tenant' });
-      return res.json({
-        user: { user_id: identity.payload.uid, full_name: null, role: identity.payload.role, assigned_store_id: store.store_id, assigned_store_name: store.name },
-        pos_token: signPosToken(env, { uid: identity.payload.uid, schema: tenant_schema, store_id: store.store_id, role: identity.payload.role }),
-        expires_in: 43200,
-      });
+    // Till: which member of staff is this PIN? Only asked inside a company already known.
+    if (route === 'pos/login' && method === 'POST') {
+      const u = await staffByPin(env, req, schema, body.pin, actor!.deviceId || undefined);
+      return res.json({ user: { user_id: u.user_id, full_name: u.full_name, role: u.role, assigned_store_id: u.assigned_store_id } });
     }
 
     // POS: clock in, clock out, status. A PIN proves who; without one you are yourself.
@@ -1356,8 +1273,8 @@ export default async function handler(req: any, res: any) {
     if (route === 'admin/settings/me') {
       const uid = identity?.kind === 'jwt' ? identity.user.id : null;
       if (method === 'GET') {
-        const { data } = await supabaseAdmin.from('super_users').select('full_name, pin_hash').eq('super_user_id', uid).maybeSingle();
-        return res.json({ full_name: data?.full_name, pin_is_set: !!data?.pin_hash });
+        const { data } = await supabaseAdmin.from('super_users').select('full_name').eq('super_user_id', uid).maybeSingle();
+        return res.json({ full_name: data?.full_name });
       }
       if (method === 'PUT') {
         const full_name = String(body.full_name || '').trim();
@@ -1375,21 +1292,6 @@ export default async function handler(req: any, res: any) {
     }
 
     // ---- Admin: change PIN (4-8 digits, salted hash, own row only) ----
-    if (path[0] === 'admin' && path[1] === 'settings' && path[2] === 'change-pin' && method === 'POST') {
-      const { user_id, pin } = body;
-      if (!user_id || !pin) {
-        return res.status(400).json({ error: 'user_id and pin required' });
-      }
-      const badPin = pinError(pin, 'super_admin');
-      if (badPin) return res.status(400).json({ error: badPin });
-      if (identity?.kind === 'jwt' && identity.user.id !== user_id) {
-        return res.status(403).json({ error: 'You can only change your own PIN' });
-      }
-      const pinHash = hashPin(String(pin));
-      const { error: dbError } = await supabaseAdmin.from('super_users').update({ pin_hash: pinHash }).eq('super_user_id', user_id);
-      if (dbError) return res.status(400).json({ error: dbError.message });
-      return res.json({ success: true });
-    }
 
     return res.status(404).json({ error: `Route not found: /api/${path.join('/')}` });
   } catch (err) {

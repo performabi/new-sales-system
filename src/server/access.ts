@@ -1,6 +1,6 @@
 // Who may do what. Every tenant request passes through authorizeTenant() and
 // routeAllowed(); anything not listed for staff needs a manager.
-import { getAdminClient, HttpError, platformRole, verifyPin, hashPin, isPosLoginThrottled, pinThrottleKey, recordPosAttempt, requestIp, type AuthEnv, type Identity } from './apiAuth.js';
+import { getAdminClient, HttpError, verifyPin, hashPin, isPosLoginThrottled, pinThrottleKey, recordPosAttempt, requestIp, type AuthEnv, type Identity } from './apiAuth.js';
 
 import { supportSession } from './platform.js';
 
@@ -49,31 +49,30 @@ export async function authorizeTenant(env: AuthEnv, identity: Identity, schema: 
   }
 
   if (identity.kind === 'pos') {
+    // A browser till is never more than staff, the same as an installed till.
     const p = identity.payload;
-    if (p.store_id === 'pending') throw new HttpError(403, 'Choose a store first');
-    if (p.schema !== schema) throw denied();
-    if (p.role === 'super_admin') {
-      if ((await platformRole(env, p.uid)) !== 'super_admin') throw denied();
-      return { uid: p.uid, name: null, role: 'super_admin', schema, storeId: null, via: 'pos', deviceId: null };
-    }
+    if (p.schema !== schema || !p.store_id) throw denied();
+    const { data } = await users().eq('user_id', p.uid).maybeSingle();
+    if (!data?.is_active || (!isManager(data.role) && data.assigned_store_id !== p.store_id)) throw denied();
+    return { uid: p.uid, name: data.full_name, role: 'user', schema, storeId: p.store_id, via: 'pos', deviceId: null };
   }
-  const uid = identity.kind === 'pos' ? identity.payload.uid : identity.user.id;
+  const uid = identity.user.id;
   const { data } = await users().eq('user_id', uid).maybeSingle();
   if (!data || !data.is_active) {
-    const s = identity.kind === 'jwt' ? await supportSession(env, uid, schema) : null;
+    const s = await supportSession(env, uid, schema);
     if (!s) throw denied();
     return { uid, name: `${s.name} (Performa BI)`, role: 'super_admin', schema, storeId: null, via: 'jwt', deviceId: null, tenantId: tenant.tenant_id, support: true, readOnly: s.role !== 'super_admin' };
   }
   return {
     uid, name: data.full_name, role: data.role as Role, schema,
     storeId: isManager(data.role) ? null : data.assigned_store_id ?? 'none',
-    via: identity.kind, deviceId: null,
+    via: 'jwt', deviceId: null,
   };
 }
 
 // Method + path a till operator (role "user") may call. Everything else needs a manager.
 const STAFF: Array<[string, RegExp]> = [
-  ['GET', /^plu$/], ['GET', /^plu\/ean\/[^/]+$/], ['GET', /^plu_categories$/], ['GET', /^item-sizing$/],
+  ['POST', /^pos\/(open|login)$/], ['GET', /^plu$/], ['GET', /^plu\/ean\/[^/]+$/], ['GET', /^plu_categories$/], ['GET', /^item-sizing$/],
   ['GET', /^settings\/(currency|devices|receipt|loyalty-cashback-percent|scale-label)$/],
   ['GET', /^checklists$/], ['GET', /^purchase-orders\/pending$/], ['POST', /^purchase-orders\/receive$/],
   ['GET', /^pos\/clock-status$/], ['POST', /^pos\/clock-in$/], ['PUT', /^pos\/clock-out$/],
