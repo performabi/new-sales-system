@@ -399,11 +399,14 @@ export default async function handler(req: any, res: any) {
           const { data: supplierName } = await supabaseAdmin.from('suppliers').select('name').eq('supplier_id', supplier_id).single();
           await supabaseAdmin.from('logbook').insert({ entity: 'Purchase Order', entity_label: po_number, field: 'status', old_value: '', new_value: `Draft Created (Supplier: ${supplierName?.name || 'Unknown'})`, username: 'system' });
         }
+        // A line sent without a price takes this supplier's price for the product
+        const { data: priced } = await supabaseAdmin.from('supplier_products').select('plu_id, cost_price').eq('supplier_id', supplier_id);
+        const supplierPrice = new Map((priced || []).map((x: any) => [x.plu_id, Number(x.cost_price)]));
         for (const item of items) {
-          const cost = Number(item.cost_price_at_order || 0);
+          const cost = Number(item.cost_price_at_order || 0) || supplierPrice.get(item.plu_id) || 0;
           const { data: existingItem } = await supabaseAdmin.from('purchase_order_items').select('*').eq('po_id', po.po_id).eq('plu_id', item.plu_id).maybeSingle();
           if (existingItem) {
-            const upd = await supabaseAdmin.from('purchase_order_items').update({ quantity_ordered: Number(existingItem.quantity_ordered) + Number(item.quantity_ordered) }).eq('po_item_id', existingItem.po_item_id);
+            const upd = await supabaseAdmin.from('purchase_order_items').update({ quantity_ordered: Number(existingItem.quantity_ordered) + Number(item.quantity_ordered), cost_price_at_order: Number(existingItem.cost_price_at_order) || cost }).eq('po_item_id', existingItem.po_item_id);
             if (upd.error) return res.status(400).json({ error: upd.error.message });
           } else {
             const ins = await supabaseAdmin.from('purchase_order_items').insert({ po_id: po.po_id, plu_id: item.plu_id, quantity_ordered: Number(item.quantity_ordered), cost_price_at_order: cost });
